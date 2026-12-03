@@ -1,12 +1,14 @@
 <template>
-  <Dialog v-model:open="show" :size="'xl'">
-    <template #body>
+  <Dialog v-model:open="show" :size="'xl'" bare>
+    <template #default>
       <div class="bg-surface-elevation-2 px-4 pb-6 pt-5 sm:px-6">
         <div class="mb-5 flex items-center justify-between">
           <div>
-            <h3 class="text-3xl-semibold leading-6 text-ink-gray-9">
-              {{ __('New Contact') }}
-            </h3>
+            <Dialog.Title as-child>
+              <h3 class="text-3xl-semibold leading-6 text-ink-gray-9">
+                {{ __('New Contact') }}
+              </h3>
+            </Dialog.Title>
           </div>
           <div class="flex items-center gap-1">
             <Button
@@ -17,12 +19,14 @@
               :icon="EditIcon"
               @click="openQuickEntryModal"
             />
-            <Button
-              variant="ghost"
-              class="w-7"
-              icon="lucide-x"
-              @click="show = false"
-            />
+            <Dialog.Close as-child>
+              <Button
+                :aria-label="__('Close')"
+                variant="ghost"
+                class="w-7"
+                icon="lucide-x"
+              />
+            </Dialog.Close>
           </div>
         </div>
         <FieldLayout
@@ -57,17 +61,19 @@ import { showQuickEntryModal, quickEntryProps } from '@/composables/modals'
 import { useDocument } from '@/data/document'
 import { evaluateDependsOnValue } from '@/utils'
 import { useDoctypeModal } from '@/composables/doctypeModal'
-import { useTelemetry } from 'frappe-ui/frappe'
-import { createResource } from 'frappe-ui'
+import { useTelemetry } from '@framework/ui/telemetry'
+import { Dialog, createResource } from 'frappe-ui'
 import { ref, nextTick, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 
 const props = defineProps({
-  contact: { type: Object, default: () => {} },
+  contact: { type: Object, default: () => ({}) },
   options: {
     type: Object,
     default: () => ({ redirect: true, afterInsert: () => {} }),
   },
+  // the values a list script's create starts from, such as a linked tab's link
+  defaults: { type: Object, default: () => ({}) },
 })
 
 const { isManager } = usersStore()
@@ -114,7 +120,7 @@ function validateRequiredFields() {
     _contact.doc.mobile_no &&
     isNaN(_contact.doc.mobile_no.replace(/[-+() ]/g, ''))
   ) {
-    return __('Mobile No. should be a number')
+    return __('Mobile number should be a number')
   }
 
   return null
@@ -167,7 +173,9 @@ async function createContact() {
 
 function handleContactUpdate(doc) {
   props.contact?.reload?.()
-  if (doc.name && props.options.redirect) {
+  // a create from a record's linked list, with its link as defaults, stays there
+  const isLinkedCreate = Object.keys(props.defaults).length > 0
+  if (doc.name && props.options.redirect && !isLinkedCreate) {
     router.push({
       name: 'Contact',
       params: { contactId: doc.name },
@@ -213,7 +221,11 @@ const tabs = createResource({
 
 onMounted(() => {
   _contact.doc = {}
-  Object.assign(_contact.doc, props.contact.data || props.contact)
+  Object.assign(
+    _contact.doc,
+    props.contact.data || props.contact,
+    props.defaults,
+  )
 })
 
 function openQuickEntryModal() {

@@ -16,17 +16,19 @@
         v-if="document.actions?.length"
         :actions="document.actions"
       />
+      <EnrichFromWebsite
+        doctype="CRM Lead"
+        :docname="leadId"
+        :website="doc.website"
+        @done="onEnriched"
+      />
       <AssignTo v-model="assignees.data" doctype="CRM Lead" :docname="leadId" />
-      <Dropdown
-        v-if="doc && document.statuses"
-        :options="statuses"
-        placement="right"
-      >
+      <Dropdown v-if="doc && document.statuses" :options="statuses" align="end">
         <template #default="{ open }">
           <Button
             v-if="doc.status"
             :label="statusLabel(doc.status)"
-            :iconRight="open ? 'chevron-up' : 'chevron-down'"
+            :iconRight="open ? 'lucide-chevron-up' : 'lucide-chevron-down'"
           >
             <template #prefix>
               <IndicatorIcon :class="getLeadStatus(doc.status).color" />
@@ -34,24 +36,32 @@
           </Button>
         </template>
       </Dropdown>
-      <Button
-        :label="__('Convert to Deal')"
-        variant="solid"
-        @click="showConvertToDealModal = true"
-      />
+      <Tooltip
+        :disabled="!isLeadConversionDisabled"
+        :text="__('Cannot convert a lost lead to deal')"
+      >
+        <div class="inline-flex">
+          <Button
+            :label="__('Convert to Deal')"
+            variant="solid"
+            :disabled="isLeadConversionDisabled"
+            @click="showConvertToDealModal = true"
+          />
+        </div>
+      </Tooltip>
     </template>
   </LayoutHeader>
-  <div v-if="doc.name" class="flex h-full overflow-hidden">
+  <div v-if="doc.name && areScriptsReady" class="flex h-full overflow-hidden">
     <Tabs
-      v-model="tabIndex"
+      v-model="activeTab"
       :tabs="tabs"
-      class="flex flex-1 overflow-hidden flex-col [&_[role='tab']]:px-0 [&_[role='tab']]:shrink-0 [&_[role='tablist']]:px-5 [&_[role='tablist']::-webkit-scrollbar]:h-0 [&_[role='tablist']]:min-h-[45px] [&_[role='tablist']]:gap-7.5 [&_[role='tabpanel']:not([hidden])]:flex [&_[role='tabpanel']:not([hidden])]:grow"
+      class="flex flex-1 overflow-hidden flex-col [&_[role='tab']]:px-1 [&_[role='tab']]:shrink-0 [&_[role='tablist']]:px-5 [&_[role='tablist']::-webkit-scrollbar]:h-0 [&_[role='tablist']]:min-h-[45px] [&_[role='tablist']]:gap-[22px] [&>[role='tabpanel']:not([hidden])]:flex [&>[role='tabpanel']:not([hidden])]:grow [&>[data-slot=tab-list]]:overflow-x-auto [&_[data-slot=tab-indicator]]:translate-y-0 [&>[data-slot=tab-panel]]:min-h-0 [&>[data-slot=tab-panel]]:flex-col [&>[data-slot=tab-panel]]:overflow-auto"
     >
       <template #tab-panel>
         <Activities
           ref="activities"
           v-model:reload="reload"
-          v-model:tabIndex="tabIndex"
+          v-model:activeTab="activeTab"
           doctype="CRM Lead"
           :docname="leadId"
           :tabs="tabs"
@@ -78,7 +88,7 @@
                 size="3xl"
                 class="size-12"
                 :label="title"
-                :image="doc.image"
+                :image="doc.image || doc.organization_logo"
               />
               <component
                 :is="doc.image ? Dropdown : 'div'"
@@ -87,14 +97,14 @@
                     ? {
                         options: [
                           {
-                            icon: 'upload',
+                            icon: 'lucide-upload',
                             label: doc.image
                               ? __('Change Image')
                               : __('Upload Image'),
                             onClick: openFileSelector,
                           },
                           {
-                            icon: 'trash-2',
+                            icon: 'lucide-trash-2',
                             label: __('Remove Image'),
                             onClick: () => updateField('image', ''),
                           },
@@ -115,68 +125,32 @@
                 </div>
               </component>
             </div>
-            <div class="flex flex-col gap-2.5 truncate">
+            <div class="flex min-w-0 flex-1 flex-col gap-2.5 truncate">
               <Tooltip :text="doc.lead_name || __('Set First Name')">
                 <div class="truncate text-3xl-medium text-ink-gray-9">
                   {{ title }}
                 </div>
               </Tooltip>
-              <div class="flex gap-1.5">
-                <Button
-                  v-if="callEnabled"
-                  :tooltip="__('Make a Call')"
-                  :icon="PhoneIcon"
-                  @click="
-                    () =>
-                      doc.mobile_no
-                        ? makeCall(doc.mobile_no)
-                        : toast.error(
-                            __('Please set a mobile number to make calls'),
-                          )
-                  "
-                />
-
-                <Button
-                  :tooltip="__('Send an Email')"
-                  :icon="Email2Icon"
-                  @click="
-                    doc.email
-                      ? openEmailBox()
-                      : toast.error(
-                          __('Please set an email address to send emails'),
-                        )
-                  "
-                />
-                <Button
-                  :tooltip="__('Go to Website')"
-                  :icon="LinkIcon"
-                  @click="
-                    doc.website
-                      ? openWebsite(doc.website)
-                      : toast.error(__('Please set a website to visit'))
-                  "
-                />
-
-                <Button
-                  :tooltip="__('Attach a File')"
-                  :icon="AttachmentIcon"
-                  @click="showFilesUploader = true"
-                />
-
-                <Button
-                  v-if="canDelete"
-                  :tooltip="__('Delete')"
-                  variant="subtle"
-                  theme="red"
-                  icon="lucide-trash-2"
-                  @click="deleteLead"
-                />
-              </div>
+              <RecordQuickActions :actions="quickActions" @run="runQuickAction">
+                <template #followUp>
+                  <FollowUpPopover
+                    doctype="CRM Lead"
+                    :docname="leadId"
+                    :title="followUpTitle"
+                    @created="reloadActivities"
+                  />
+                </template>
+              </RecordQuickActions>
               <ErrorMessage :message="__(error)" />
             </div>
           </div>
         </template>
       </FileUploader>
+      <NextFollowUp
+        :tasks="activities?.all_activities?.data?.tasks"
+        @open="(task) => activities.modalRef.showTask(task)"
+        @change="reloadActivities"
+      />
       <SLASection
         v-if="doc.sla_status"
         v-model="doc"
@@ -223,6 +197,7 @@
     v-model="showDeleteLinkedDocModal"
     :doctype="'CRM Lead'"
     :docname="leadId"
+    :title="doc.lead_name"
     name="Leads"
   />
   <LostReasonModal
@@ -239,7 +214,6 @@ import Icon from '@/components/Icon.vue'
 import Resizer from '@/components/Resizer.vue'
 import ActivityIcon from '@/components/Icons/ActivityIcon.vue'
 import EmailIcon from '@/components/Icons/EmailIcon.vue'
-import Email2Icon from '@/components/Icons/Email2Icon.vue'
 import CommentIcon from '@/components/Icons/CommentIcon.vue'
 import DetailsIcon from '@/components/Icons/DetailsIcon.vue'
 import EventIcon from '@/components/Icons/EventIcon.vue'
@@ -249,7 +223,6 @@ import NoteIcon from '@/components/Icons/NoteIcon.vue'
 import WhatsAppIcon from '@/components/Icons/WhatsAppIcon.vue'
 import IndicatorIcon from '@/components/Icons/IndicatorIcon.vue'
 import CameraIcon from '@/components/Icons/CameraIcon.vue'
-import LinkIcon from '@/components/Icons/LinkIcon.vue'
 import AttachmentIcon from '@/components/Icons/AttachmentIcon.vue'
 import LostReasonModal from '@/components/Modals/LostReasonModal.vue'
 import LayoutHeader from '@/components/LayoutHeader.vue'
@@ -260,6 +233,10 @@ import SidePanelLayout from '@/components/SidePanelLayout.vue'
 import SLASection from '@/components/SLASection.vue'
 import CustomActions from '@/components/CustomActions.vue'
 import ConvertToDealModal from '@/components/Modals/ConvertToDealModal.vue'
+import EnrichFromWebsite from '@/components/EnrichFromWebsite.vue'
+import FollowUpPopover from '@/components/FollowUp/FollowUpPopover.vue'
+import RecordQuickActions from '@/components/GenericRecord/RecordQuickActions.vue'
+import NextFollowUp from '@/components/FollowUp/NextFollowUp.vue'
 import {
   openWebsite,
   setupCustomizations,
@@ -273,8 +250,16 @@ import { globalStore } from '@/stores/global'
 import { statusesStore } from '@/stores/statuses'
 import { getMeta } from '@/stores/meta'
 import { useDocument } from '@/data/document'
+import { useScriptsReady } from '@/composables/useScriptsReady'
+import { mergeFormTabs, composerTab } from '@/utils/formTabs'
+import { orderByName } from '@/utils/pageExtensions'
+import { getSidePanelQuickActions } from '@/utils/sidePanelQuickActions'
+import { openFollowUpForm, useAddFollowUp } from '@/composables/followUp'
 import { whatsappEnabled } from '@/composables/whatsapp'
 import { callEnabled } from '@/composables/telephony'
+import { useCommandPaletteContext } from '@/composables/useCommandPalette'
+import { flattenCommandActions } from '@/utils/commandPalette'
+import { recordCommands } from '@/components/CommandPalette/recordCommands'
 import {
   createResource,
   FileUploader,
@@ -290,6 +275,9 @@ import {
 import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useActiveTabManager } from '@/composables/useActiveTabManager'
+import { useStorage } from '@vueuse/core'
+import { useUnsavedChangesWarning } from '@/composables/useUnsavedChangesWarning'
+import { useVisitedRecords } from '@/composables/useVisitedRecords'
 
 const { brand } = getSettings()
 const { $dialog, $socket, makeCall } = globalStore()
@@ -318,25 +306,36 @@ const {
   permissions,
   document,
   scripts,
+  hasNoPageScripts,
   error,
 } = useDocument('CRM Lead', props.leadId)
+// held until the page scripts ran, so a tab or field one hides never shows first
+const areScriptsReady = useScriptsReady(document, hasNoPageScripts)
 
 const canDelete = computed(() => permissions.data?.permissions?.delete || false)
 
 const doc = computed(() => document.doc || {})
+const isLeadConversionDisabled = computed(
+  () => doc.value.status && getLeadStatus(doc.value.status)?.type === 'Lost',
+)
+
+useUnsavedChangesWarning(() => document.isDirty)
+
+const { markVisited } = useVisitedRecords('CRM Lead')
 
 onMounted(async () => {
   if (document.doc) await triggerOnRender()
+  markVisited(props.leadId)
 })
 
 watch(error, (err) => {
   if (err) {
     errorTitle.value = __(
       err.exc_type == 'DoesNotExistError'
-        ? 'Document not found'
-        : 'Error occurred',
+        ? __('Document not found')
+        : __('Error occurred'),
     )
-    errorMessage.value = __(err.messages?.[0] || 'An error occurred')
+    errorMessage.value = __(err.messages?.[0] || __('An error occurred'))
   } else {
     errorTitle.value = ''
     errorMessage.value = ''
@@ -352,9 +351,7 @@ watch(
         $dialog,
         $socket,
         router,
-        toast,
         updateField,
-        createToast: toast.create,
         deleteDoc: deleteLead,
         call,
       })
@@ -385,7 +382,11 @@ const breadcrumbs = computed(() => {
 
   items.push({
     label: title.value,
-    route: { name: 'Lead', params: { leadId: props.leadId } },
+    route: {
+      name: 'Lead',
+      params: { leadId: props.leadId },
+      query: route.query,
+    },
   })
   return items
 })
@@ -395,12 +396,148 @@ const title = computed(() => {
   return doc.value?.[t] || props.leadId
 })
 
+const followUpTitle = computed(() =>
+  __('Follow up with {0}', [
+    doc.value.lead_name || doc.value.organization || title.value,
+  ]),
+)
+
+function reloadActivities() {
+  activities.value?.all_activities?.reload()
+}
+
 const statuses = computed(() => {
   let customStatuses = document.statuses?.length
     ? document.statuses
     : document._statuses || []
   return statusOptions('lead', customStatuses, triggerStatusChange)
 })
+
+useCommandPaletteContext(() => leadCommands())
+
+function leadCommands() {
+  const commands = [
+    statusCommand(),
+    ...flatStatusCommands(),
+    ...recordCommands(paletteContext()),
+    ...communicationCommands(),
+  ]
+  commands.push(...scriptCommands())
+  if (!isLeadConversionDisabled.value)
+    commands.push({
+      id: 'lead-convert',
+      title: 'Convert to deal',
+      group: 'Lead',
+      icon: 'repeat-2',
+      perform: () => (showConvertToDealModal.value = true),
+    })
+  if (canDelete.value) commands.push(deleteLeadCommand())
+  return commands
+}
+
+function paletteContext() {
+  return {
+    doctype: 'CRM Lead',
+    docname: props.leadId,
+    group: 'Lead',
+    assignees,
+    tabs,
+    changeTabTo,
+    activities: () => activities.value,
+    hasEmail: () => Boolean(doc.value?.email),
+    openEmailBox,
+    openFileUploader: () => (showFilesUploader.value = true),
+  }
+}
+
+function statusCommand() {
+  return {
+    id: 'lead-status',
+    title: 'Change status',
+    group: 'Lead',
+    icon: 'circle-dot',
+    children: async () => statusChildren(statuses.value),
+  }
+}
+
+function statusChildren(options) {
+  return options.map((option) => ({
+    id: `lead-status-${option.label}`,
+    title: option.label,
+    translate: false,
+    icon: option.icon,
+    checked: option.value === doc.value.status,
+    perform: option.onClick,
+  }))
+}
+
+// Typing a status name sets it in one Enter, without drilling in.
+function flatStatusCommands() {
+  return statuses.value.map((option) => ({
+    id: `lead-status-flat-${option.label}`,
+    title: __('Set status: {0}', [option.label]),
+    translate: false,
+    group: 'Lead',
+    icon: option.icon,
+    hideWhenEmpty: true,
+    keywords: option.label,
+    checked: option.value === doc.value.status,
+    perform: option.onClick,
+  }))
+}
+
+function communicationCommands() {
+  const commands = []
+  if (doc.value.email) {
+    commands.push({
+      id: 'lead-email',
+      title: 'Send email',
+      group: 'Lead',
+      icon: 'mail',
+      perform: openEmailBox,
+    })
+  }
+  if (doc.value.mobile_no && callEnabled.value) {
+    commands.push({
+      id: 'lead-call',
+      title: 'Make a call',
+      group: 'Lead',
+      icon: 'phone',
+      perform: () => makeCall(doc.value.mobile_no),
+    })
+  }
+  return commands
+}
+
+function scriptCommands() {
+  return flattenCommandActions([
+    ...(document._actions || []),
+    ...(document.actions || []),
+  ])
+    .filter(
+      (action) =>
+        action.label &&
+        action.onClick &&
+        (!action.condition || action.condition()),
+    )
+    .map((action, index) => ({
+      id: `lead-script-${index}-${action.label}`,
+      title: action.label,
+      group: 'Lead',
+      icon: action.icon || 'zap',
+      perform: () => action.onClick(() => {}),
+    }))
+}
+
+function deleteLeadCommand() {
+  return {
+    id: 'lead-delete',
+    title: 'Delete lead',
+    group: 'Lead',
+    icon: 'trash-2',
+    perform: deleteLead,
+  }
+}
 
 usePageMeta(() => {
   return { title: title.value, icon: brand.favicon }
@@ -410,60 +547,122 @@ const tabs = computed(() => {
   let tabOptions = [
     {
       name: 'Activity',
+      value: 'activity',
       label: __('Activity'),
-      icon: ActivityIcon,
+      iconLeft: ActivityIcon,
     },
     {
       name: 'Emails',
+      value: 'emails',
       label: __('Emails'),
-      icon: EmailIcon,
+      iconLeft: EmailIcon,
     },
     {
       name: 'Comments',
+      value: 'comments',
       label: __('Comments'),
-      icon: CommentIcon,
+      iconLeft: CommentIcon,
     },
     {
       name: 'Data',
+      value: 'data',
       label: __('Data'),
-      icon: DetailsIcon,
+      iconLeft: DetailsIcon,
     },
     {
       name: 'Events',
+      value: 'events',
       label: __('Events'),
-      icon: EventIcon,
+      iconLeft: EventIcon,
     },
     {
       name: 'Calls',
+      value: 'calls',
       label: __('Calls'),
-      icon: PhoneIcon,
+      iconLeft: PhoneIcon,
     },
     {
       name: 'Tasks',
+      value: 'tasks',
       label: __('Tasks'),
-      icon: TaskIcon,
+      iconLeft: TaskIcon,
     },
     {
       name: 'Notes',
+      value: 'notes',
       label: __('Notes'),
-      icon: NoteIcon,
+      iconLeft: NoteIcon,
     },
     {
       name: 'Attachments',
+      value: 'attachments',
       label: __('Attachments'),
-      icon: AttachmentIcon,
+      iconLeft: AttachmentIcon,
     },
     {
       name: 'WhatsApp',
+      value: 'whatsapp',
       label: __('WhatsApp'),
-      icon: WhatsAppIcon,
+      iconLeft: WhatsAppIcon,
       condition: () => whatsappEnabled.value,
     },
   ]
-  return tabOptions.filter((tab) => (tab.condition ? tab.condition() : true))
+  // a script's tabOrder moves its tabs to the front
+  return orderByName(
+    mergeFormTabs(tabOptions, document.tabs),
+    document.tabOrder,
+  )
 })
 
-const { tabIndex, changeTabTo } = useActiveTabManager(tabs, 'lastLeadTab')
+// the side panel's quick actions; the ones that do not fit go into its ⋯
+const quickActions = computed(() =>
+  getSidePanelQuickActions({
+    canCall: callEnabled.value,
+    canEmail: Boolean(emailTab.value),
+    canDelete: canDelete.value,
+    scriptActions: document.quickActions,
+    handlers: {
+      call: () =>
+        doc.value.mobile_no
+          ? makeCall(doc.value.mobile_no)
+          : toast.error(__('Please set a mobile number to make calls')),
+      email: () =>
+        doc.value.email
+          ? openEmailBox()
+          : toast.error(__('Please set an email address to send emails')),
+      website: () =>
+        doc.value.website
+          ? openWebsite(doc.value.website)
+          : toast.error(__('Please set a website to visit')),
+      attach: () => (showFilesUploader.value = true),
+      followUp: openFollowUp,
+      delete: deleteLead,
+    },
+  }),
+)
+
+function runQuickAction(key) {
+  quickActions.value.find((action) => action.key === key)?.run()
+}
+
+// Follow up from the ⋯ menu, where its popover has no button to open from
+const { recordCreated } = useAddFollowUp()
+function openFollowUp() {
+  openFollowUpForm({
+    doctype: 'CRM Lead',
+    docname: props.leadId,
+    title: followUpTitle.value,
+    afterInsert: () => {
+      recordCreated('CRM Lead')
+      reloadActivities()
+    },
+  })
+}
+
+const { activeTab, changeTabTo } = useActiveTabManager(
+  tabs,
+  useStorage('lastLeadTab', ''),
+)
 
 const sections = createResource({
   url: 'crm.fcrm.doctype.crm_fields_layout.crm_fields_layout.get_sidepanel_sections',
@@ -489,13 +688,12 @@ function updateField(name, value) {
 
   document.save.submit(null, {
     onSuccess: () => (reload.value = true),
-    onError: (err) => {
+    onError: () => {
       if (Array.isArray(name)) {
         name.forEach((field) => (doc.value[field] = oldValues[field]))
       } else {
         doc.value[name] = oldValues
       }
-      toast.error(err.messages?.[0] || __('Error updating field'))
     },
   })
 }
@@ -504,12 +702,12 @@ function deleteLead() {
   showDeleteLinkedDocModal.value = true
 }
 
+const emailTab = computed(() => composerTab(tabs.value, activeTab.value))
+
 function openEmailBox() {
-  let currentTab = tabs.value[tabIndex.value]
-  if (!['Emails', 'Comments', 'Activities'].includes(currentTab.name)) {
-    activities.value.changeTabTo('emails')
-  }
-  nextTick(() => (activities.value.emailBox.show = true))
+  if (!emailTab.value) return
+  changeTabTo(emailTab.value)
+  nextTick(() => activities.value?.emailBox?.openEmailBox())
 }
 
 function statusLabel(status) {
@@ -545,6 +743,11 @@ function beforeStatusChange(data) {
       onSuccess: () => reloadResources(data),
     })
   }
+}
+
+function onEnriched() {
+  document.reload?.()
+  sections.reload()
 }
 
 function reloadResources(data) {

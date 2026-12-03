@@ -1,10 +1,12 @@
 <template>
-  <div class="flex flex-col h-full overflow-hidden">
+  <InsightsDashboard v-if="isInsightsInstalled" />
+  <div v-else class="flex flex-col h-full overflow-hidden">
     <LayoutHeader>
       <template #left-header>
         <ViewBreadcrumbs routeName="Dashboard" />
       </template>
       <template #right-header>
+        <InstallInsightsButton v-if="!editing" />
         <Button
           v-if="!editing"
           :label="__('Refresh')"
@@ -20,7 +22,7 @@
         <Button
           v-if="editing"
           :label="__('Chart')"
-          iconLeft="plus"
+          iconLeft="lucide-plus"
           @click="showAddChartModal = true"
         />
         <Button
@@ -42,26 +44,25 @@
     </LayoutHeader>
 
     <div class="p-5 pb-2 flex items-center gap-4">
-      <Dropdown
+      <DropdownSheet
         v-if="!showDatePicker"
-        v-model="preset"
         :options="options"
         class="form-control"
-        :placeholder="__('Select Range')"
-        :button="{
-          label: __(preset),
-          class:
-            '!w-full justify-start [&>span]:mr-auto [&>svg]:text-ink-gray-5',
-          variant: 'outline',
-          iconRight: 'chevron-down',
-          iconLeft: 'calendar',
-        }"
-      />
+        :title="__('Period')"
+      >
+        <Button
+          :label="__(preset)"
+          class="!w-full justify-start [&>span]:mr-auto [&>svg]:text-ink-gray-5"
+          variant="outline"
+          iconRight="lucide-chevron-down"
+          iconLeft="lucide-calendar"
+        />
+      </DropdownSheet>
       <DateRangePicker
         v-else
         ref="datePickerRef"
         class="!w-48"
-        :value="filters.period"
+        :model-value="filters.period ? parseDateRange(filters.period) : []"
         variant="outline"
         :placeholder="__('Period')"
         :formatter="formatRange"
@@ -109,7 +110,7 @@
         </template>
         <template #item-label="{ option }">
           <Tooltip :text="option.value">
-            <div class="cursor-pointer">
+            <div class="cursor-pointer text-ink-gray-9">
               {{ getUser(option.value).full_name }}
             </div>
           </Tooltip>
@@ -139,23 +140,38 @@ import LucideRefreshCcw from '~icons/lucide/refresh-ccw'
 import LucideUndo2 from '~icons/lucide/undo-2'
 import LucidePenLine from '~icons/lucide/pen-line'
 import DashboardGrid from '@/components/Dashboard/DashboardGrid.vue'
+import DropdownSheet from '@/components/DropdownSheet.vue'
+import InsightsDashboard from '@/components/Dashboard/InsightsDashboard.vue'
+import InstallInsightsButton from '@/components/Dashboard/InstallInsightsButton.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import ViewBreadcrumbs from '@/components/ViewBreadcrumbs.vue'
 import LayoutHeader from '@/components/LayoutHeader.vue'
 import Link from '@/components/Controls/Link.vue'
+import { providePhonePickers } from '@/composables/phone'
 import { usersStore } from '@/stores/users'
+import { getSettings } from '@/stores/settings'
 import { copy } from '@/utils'
-import { getLastXDays, formatter, formatRange } from '@/utils/dashboard'
+import {
+  getLastXDays,
+  formatter,
+  formatRange,
+  parseDateRange,
+} from '@/utils/dashboard'
 import {
   usePageMeta,
   createResource,
   DateRangePicker,
-  Dropdown,
   Tooltip,
 } from 'frappe-ui'
 import { ref, reactive, computed, provide } from 'vue'
 
+const isInsightsInstalled = Boolean(window.is_insights_installed)
+
+// the Sales User picker opens as a sheet on a phone
+providePhonePickers()
+
 const { users, getUser, isManager, isAdmin } = usersStore()
+const { brand } = getSettings()
 
 const editing = ref(false)
 
@@ -170,13 +186,11 @@ const filters = reactive({
 })
 
 const fromDate = computed(() => {
-  if (!filters.period) return null
-  return filters.period.split(',')[0]
+  return parseDateRange(filters.period)[0] || null
 })
 
 const toDate = computed(() => {
-  if (!filters.period) return null
-  return filters.period.split(',')[1]
+  return parseDateRange(filters.period)[1] || null
 })
 
 function updateFilter(key: string, value: unknown, callback?: () => void) {
@@ -189,7 +203,7 @@ const options = computed(() => [
   {
     group: 'Presets',
     hideLabel: true,
-    items: [
+    options: [
       {
         label: __('Last 7 Days'),
         onClick: () => {
@@ -225,13 +239,19 @@ const options = computed(() => [
     ],
   },
   {
-    label: __('Custom Range'),
-    onClick: () => {
-      showDatePicker.value = true
-      setTimeout(() => datePickerRef.value?.open(), 0)
-      preset.value = 'Custom Range'
-      filters.period = null // Reset period to allow custom date selection
-    },
+    group: 'Custom',
+    hideLabel: true,
+    options: [
+      {
+        label: __('Custom Range'),
+        onClick: () => {
+          showDatePicker.value = true
+          setTimeout(() => datePickerRef.value?.open(), 0)
+          preset.value = 'Custom Range'
+          filters.period = null // Reset period to allow custom date selection
+        },
+      },
+    ],
   },
 ])
 
@@ -244,7 +264,7 @@ const dashboardItems = createResource({
       user: filters.user,
     }
   },
-  auto: true,
+  auto: !isInsightsInstalled,
 })
 
 const dirty = computed(() => {
@@ -304,6 +324,6 @@ function resetToDefault() {
 }
 
 usePageMeta(() => {
-  return { title: __('CRM Dashboard') }
+  return { title: __('CRM Dashboard'), icon: brand.favicon }
 })
 </script>

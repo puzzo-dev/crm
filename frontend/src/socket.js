@@ -1,8 +1,8 @@
 import { io } from 'socket.io-client'
-import { socketio_port } from '../../../../sites/common_site_config.json'
 import { getCachedListResource, getCachedResource } from 'frappe-ui'
 
 export function initSocket() {
+  let socketio_port = window.socketio_port || 9000
   let host = window.location.hostname
   let siteName = window.site_name
   let port = window.location.port ? `:${socketio_port}` : ''
@@ -11,7 +11,11 @@ export function initSocket() {
 
   let socket = io(url, {
     withCredentials: true,
-    reconnectionAttempts: 5,
+    // Retry for good, with growing random gaps, so open tabs don't all
+    // reconnect at the same moment while the server is slow.
+    reconnectionDelay: 2000,
+    reconnectionDelayMax: 30000,
+    randomizationFactor: 0.5,
   })
   socket.on('refetch_resource', (data) => {
     if (data.cache_key) {

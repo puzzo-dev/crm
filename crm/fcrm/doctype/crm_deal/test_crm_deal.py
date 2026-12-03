@@ -2,18 +2,31 @@
 # See license.txt
 
 import frappe
+from frappe.cache_manager import clear_doctype_map
+from frappe.desk.form.assign_to import add as assign_add
+from frappe.desk.form.assign_to import remove as assign_remove
+from frappe.permissions import add_permission, update_permission_property
 from frappe.tests import IntegrationTestCase
 
+from crm.api.record import (
+	delete_records,
+	get_assignees,
+	get_linked_records,
+	remove_assignees,
+)
+from crm.fcrm.doctype.crm_deal.api import get_deal_contacts
 from crm.fcrm.doctype.crm_deal.crm_deal import (
 	add_contact,
 	create_deal,
 	remove_contact,
 	set_primary_contact,
 )
+from crm.permissions.test_org_hierarchy import make_user
 
 
 class TestCRMDeal(IntegrationTestCase):
 	def tearDown(self) -> None:
+		frappe.set_user("Administrator")
 		frappe.db.rollback()
 
 	def test_deal_creation_with_organization(self):
@@ -151,6 +164,189 @@ class TestCRMDeal(IntegrationTestCase):
 		assignees_after = deal.get_assigned_users()
 		self.assertEqual(len(assignees_after), initial_count)
 
+	def test_owner_cleared_on_unassign(self):
+		"""Unassigning the current owner clears deal_owner"""
+		deal = create_test_deal(organization="Owner Clear Org", deal_owner="crm.user1@example.com")
+		self.assertEqual(deal.deal_owner, "crm.user1@example.com")
+
+		assign_remove("CRM Deal", deal.name, "crm.user1@example.com")
+
+		self.assertIsNone(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"))
+
+	def test_reassignment_moves_owner(self):
+		"""After the owner is unassigned, assigning a new user makes them the owner"""
+		deal = create_test_deal(organization="Reassign Org", deal_owner="crm.user1@example.com")
+
+		# Frappe assignment rules unassign before assign in one cycle; mirror that order
+		assign_remove("CRM Deal", deal.name, "crm.user1@example.com")
+		self.assertIsNone(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"))
+
+		assign_add({"assign_to": ["crm.user2@example.com"], "doctype": "CRM Deal", "name": deal.name})
+
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user2@example.com")
+
+	def test_co_assignee_keeps_owner(self):
+		"""Adding another assignee does not take ownership from the current owner"""
+		deal = create_test_deal(organization="Co-assign Org", deal_owner="crm.user1@example.com")
+		assign_add({"assign_to": ["crm.user2@example.com"], "doctype": "CRM Deal", "name": deal.name})
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user1@example.com")
+
+	def test_assignment_takes_empty_owner(self):
+		"""The first assignee of an ownerless deal becomes its owner"""
+		deal = create_test_deal(organization="Ownerless Org")
+		assign_add({"assign_to": ["crm.user2@example.com"], "doctype": "CRM Deal", "name": deal.name})
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user2@example.com")
+
+	def test_assignment_rule_takes_ownership(self):
+		"""An Assignment Rule routes the deal, so its assignee replaces an owner who has no assignment"""
+		deal = create_test_deal(organization="Rule Org")
+		frappe.db.set_value("CRM Deal", deal.name, "deal_owner", "crm.user1@example.com")
+		create_assignment_rule("CRM Deal", "crm.user2@example.com")
+		# The rollback removes the rule, but not its entry in the cached rule map.
+		self.addCleanup(clear_doctype_map, "Assignment Rule", "CRM Deal")
+
+		deal.reload()
+		deal.save()
+
+		self.assertEqual(deal.get_assigned_users(), {"crm.user2@example.com"})
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user2@example.com")
+
+	def test_removing_co_assignee_keeps_owner(self):
+		"""Unassigning a user who is not the owner leaves the owner in place"""
+		deal = create_test_deal(organization="Co-remove Org", deal_owner="crm.user1@example.com")
+		assign_add({"assign_to": ["crm.user2@example.com"], "doctype": "CRM Deal", "name": deal.name})
+
+		assign_remove("CRM Deal", deal.name, "crm.user2@example.com")
+
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user1@example.com")
+
+	def test_removing_owner_leaves_owner_empty(self):
+		"""Unassigning the owner clears the owner even when other assignees remain"""
+		deal = create_test_deal(organization="Owner Leaves Org", deal_owner="crm.user1@example.com")
+		assign_add({"assign_to": ["crm.user2@example.com"], "doctype": "CRM Deal", "name": deal.name})
+
+		assign_remove("CRM Deal", deal.name, "crm.user1@example.com")
+
+		self.assertIsNone(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"))
+
+	def test_todo_assignment_requires_deal_access(self):
+		"""A direct ToDo against a deal is rejected when the creator cannot access it"""
+		deal = create_test_deal(organization="No Access Assign Org", deal_owner="crm.user1@example.com")
+
+		frappe.set_user(create_test_user_without_deal_access())
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_doc(
+				{
+					"doctype": "ToDo",
+					"description": "Take over",
+					"reference_type": "CRM Deal",
+					"reference_name": deal.name,
+					"allocated_to": frappe.session.user,
+				}
+			).insert()
+
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user1@example.com")
+
+	def test_owner_can_assign_via_direct_todo(self):
+		"""A user who can access the deal may assign it with a direct ToDo, which keeps the owner"""
+		deal = create_test_deal(organization="Direct Assign Org", deal_owner="crm.user1@example.com")
+
+		frappe.set_user("crm.user1@example.com")
+		frappe.get_doc(
+			{
+				"doctype": "ToDo",
+				"description": "Hand over",
+				"reference_type": "CRM Deal",
+				"reference_name": deal.name,
+				"allocated_to": "crm.user2@example.com",
+			}
+		).insert()
+
+		self.assertIn("crm.user2@example.com", deal.get_assigned_users())
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal.name, "deal_owner"), "crm.user1@example.com")
+
+	def test_todo_reference_change_requires_deal_access(self):
+		"""Pointing an existing ToDo at a deal is rejected when the user cannot access it"""
+		deal = create_test_deal(organization="Retarget Org", deal_owner="crm.user1@example.com")
+
+		frappe.set_user(create_test_user_without_deal_access())
+		todo = frappe.get_doc(
+			{"doctype": "ToDo", "description": "Unlinked", "allocated_to": frappe.session.user}
+		).insert()
+		todo.reference_type = "CRM Deal"
+		todo.reference_name = deal.name
+		with self.assertRaises(frappe.PermissionError):
+			todo.save()
+
+	def test_todo_reassignment_requires_deal_access(self):
+		"""Moving a deal's ToDo to another user is rejected when the editor cannot access the deal"""
+		user = create_test_user_without_deal_access()
+		todo_name = create_deal_todo(
+			create_test_deal(organization="Reassign ToDo Org"),
+			allocated_to="crm.user1@example.com",
+			assigned_by=user,
+		)
+
+		frappe.set_user(user)
+		todo = frappe.get_doc("ToDo", todo_name)
+		todo.allocated_to = user
+		with self.assertRaises(frappe.PermissionError):
+			todo.save()
+
+	def test_reopening_cancelled_todo_requires_deal_access(self):
+		"""A user removed from a deal cannot reopen their cancelled ToDo to get access back"""
+		user = make_user("todo-reopen@example.com", roles=["Sales User"]).name
+		deal = create_test_deal(organization="Reopen Org", deal_owner="crm.user1@example.com")
+		assign_add({"assign_to": [user], "doctype": "CRM Deal", "name": deal.name})
+		assign_remove("CRM Deal", deal.name, user)
+		todo_name = frappe.db.get_value("ToDo", {"reference_name": deal.name, "allocated_to": user})
+
+		frappe.set_user(user)
+		self.assertFalse(frappe.has_permission("CRM Deal", "read", deal.name))
+		todo = frappe.get_doc("ToDo", todo_name)
+		todo.status = "Open"
+		with self.assertRaises(frappe.PermissionError):
+			todo.save()
+
+	def test_owner_can_reassign_todo(self):
+		"""A user who can access the deal may move its ToDo to another user"""
+		deal = create_test_deal(organization="Owner Reassign Org", deal_owner="crm.user1@example.com")
+		todo_name = create_deal_todo(
+			deal, allocated_to="crm.user1@example.com", assigned_by="crm.user1@example.com"
+		)
+
+		frappe.set_user("crm.user1@example.com")
+		todo = frappe.get_doc("ToDo", todo_name)
+		todo.allocated_to = "crm.user2@example.com"
+		todo.save()
+
+	def test_other_todo_edits_skip_deal_access(self):
+		"""Editing a ToDo without changing its assignment needs no access to the deal"""
+		user = create_test_user_without_deal_access()
+		todo_name = create_deal_todo(create_test_deal(organization="Free Edit Org"), allocated_to=user)
+
+		frappe.set_user(user)
+		todo = frappe.get_doc("ToDo", todo_name)
+		todo.description = "Edited"
+		todo.status = "Closed"
+		todo.save()
+
+	def test_task_unassign_does_not_touch_owner(self):
+		"""Cancelling a CRM Task assignment is a no-op for owner fields"""
+		deal = create_test_deal(organization="Task Org")
+		task = frappe.get_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Owner sync task",
+				"reference_doctype": "CRM Deal",
+				"reference_docname": deal.name,
+			}
+		).insert()
+
+		assign_add({"assign_to": ["crm.user1@example.com"], "doctype": "CRM Task", "name": task.name})
+		# Should not raise
+		assign_remove("CRM Task", task.name, "crm.user1@example.com")
+
 	def test_add_contact_api(self):
 		"""Test add_contact API function"""
 		deal = create_test_deal(organization="Add Contact Org")
@@ -206,6 +402,60 @@ class TestCRMDeal(IntegrationTestCase):
 			else:
 				self.assertEqual(c.is_primary, 0)
 
+	def test_get_deal_contacts_orders_primary_first(self):
+		"""Test that get_deal_contacts pins the primary contact to the top
+		regardless of the order contacts were added in"""
+		contact1 = create_test_contact(first_name="Alpha", email="alpha@example.com")
+		contact2 = create_test_contact(first_name="Beta", email="beta@example.com")
+		contact3 = create_test_contact(first_name="Gamma", email="gamma@example.com")
+
+		deal = create_test_deal(organization="Contact Order Org")
+		deal.append("contacts", {"contact": contact1.name})
+		deal.append("contacts", {"contact": contact2.name})
+		deal.append("contacts", {"contact": contact3.name, "is_primary": 1})
+		deal.save()
+
+		contacts = get_deal_contacts(deal.name)
+
+		self.assertEqual(contacts[0]["name"], contact3.name)
+		self.assertEqual(contacts[0]["is_primary"], 1)
+		self.assertEqual([c["name"] for c in contacts[1:]], [contact1.name, contact2.name])
+
+	def test_get_deal_contacts_includes_all_emails_and_phones(self):
+		"""Test that get_deal_contacts returns every email and phone of a
+		contact, with row names the side panel needs to edit them"""
+		contact = create_test_contact(
+			first_name="Multi", email="multi@example.com", mobile_no="+91-9000000001"
+		)
+		contact.append("phone_nos", {"phone": "+91-8000000002"})
+		contact.designation = "Buyer"
+		contact.save(ignore_permissions=True)
+
+		deal = create_test_deal(organization="Contact Details Org")
+		deal.append("contacts", {"contact": contact.name, "is_primary": 1})
+		deal.save()
+
+		result = get_deal_contacts(deal.name)[0]
+
+		self.assertEqual([e["email_id"] for e in result["email_ids"]], ["multi@example.com"])
+		self.assertEqual([p["phone"] for p in result["phone_nos"]], ["+91-9000000001", "+91-8000000002"])
+		self.assertEqual({p["name"] for p in result["phone_nos"]}, {p.name for p in contact.phone_nos})
+		# the row shows the role beside the name
+		self.assertEqual(result["designation"], "Buyer")
+
+	def test_get_deal_contacts_reports_contact_write_permission(self):
+		"""A deal reader without Contact write access gets can_write off, so the panel stays read-only"""
+		reader = create_test_user_with_role("deal-reader@example.com", "CRM Deal")
+		contact = create_test_contact(first_name="ReadOnly", email="readonly@example.com")
+		deal = create_test_deal(organization="Contact Write Org", deal_owner=reader)
+		deal.append("contacts", {"contact": contact.name, "is_primary": 1})
+		deal.save()
+
+		self.assertTrue(get_deal_contacts(deal.name)[0]["can_write"])
+
+		frappe.set_user(reader)
+		self.assertFalse(get_deal_contacts(deal.name)[0]["can_write"])
+
 	def test_create_deal_api(self):
 		"""Test create_deal API function"""
 		deal_name = create_deal(
@@ -258,6 +508,21 @@ class TestCRMDeal(IntegrationTestCase):
 
 		deal = frappe.get_doc("CRM Deal", deal_name)
 		self.assertEqual(deal.organization, org.name)
+
+	def test_create_deal_api_propagates_no_of_employees(self):
+		"""Test that no_of_employees is copied onto the organization create_deal creates"""
+		deal_name = create_deal(
+			{
+				"organization_name": "Employees Test Org",
+				"no_of_employees": "51-200",
+				"first_name": "Employees",
+				"email": "employeestest@example.com",
+			}
+		)
+
+		deal = frappe.get_doc("CRM Deal", deal_name)
+		org = frappe.get_doc("CRM Organization", deal.organization)
+		self.assertEqual(org.no_of_employees, "51-200")
 
 	def test_create_deal_with_existing_contact(self):
 		"""Test create_deal with existing contact"""
@@ -324,6 +589,24 @@ class TestCRMDeal(IntegrationTestCase):
 		deal.reload()
 		self.assertTrue(deal.closed_date)
 
+	def test_status_change_log_records_deal_status_types(self):
+		"""Status change log rows store the CRM Deal Status type of each status"""
+		deal = create_test_deal(organization="Status Log Org", status="Qualification")
+		deal.status = "Negotiation"
+		deal.save()
+		deal.reload()
+
+		qualification_type = frappe.db.get_value("CRM Deal Status", "Qualification", "type")
+		negotiation_type = frappe.db.get_value("CRM Deal Status", "Negotiation", "type")
+		log = deal.status_change_log
+		self.assertEqual(len(log), 2)
+		self.assertEqual(log[0].get("from"), "Qualification")
+		self.assertEqual(log[0].from_type, qualification_type)
+		self.assertEqual(log[0].to, "Negotiation")
+		self.assertEqual(log[0].to_type, negotiation_type)
+		self.assertEqual(log[1].get("from"), "Negotiation")
+		self.assertEqual(log[1].from_type, negotiation_type)
+
 	def test_forecasting_fields_validation(self):
 		"""Test forecasting fields validation when enabled"""
 		# Enable forecasting
@@ -363,6 +646,181 @@ class TestCRMDeal(IntegrationTestCase):
 
 		deal.reload()
 		self.assertEqual(deal.contacts[0].is_primary, 1)
+
+	def test_negative_currency_fields_rejected(self):
+		"""Test that Currency fields reject negative values"""
+		for fieldname in ("annual_revenue", "deal_value", "expected_deal_value", "total", "net_total"):
+			with self.subTest(fieldname=fieldname), self.assertRaises(frappe.NonNegativeError):
+				create_test_deal(organization=f"Negative {fieldname}", **{fieldname: -100})
+
+
+class TestGetDealContacts(IntegrationTestCase):
+	def tearDown(self) -> None:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+
+	def test_get_deal_contacts_requires_read_permission(self):
+		"""A user without read access on the deal must not get its contact PII"""
+		contact = create_test_contact(
+			first_name="Alice",
+			last_name="Confidential",
+			email="alice@example.com",
+			mobile_no="+919000000000",
+		)
+		deal = create_test_deal(organization="Perm Test Org")
+		deal.append("contacts", {"contact": contact.name})
+		deal.save()
+
+		self.assertEqual(get_deal_contacts(deal.name)[0]["name"], contact.name)
+
+		frappe.set_user(create_test_user_without_deal_access())
+		with self.assertRaises(frappe.PermissionError):
+			get_deal_contacts(deal.name)
+
+	def test_create_deal_api_requires_create_permission(self):
+		frappe.set_user(create_test_user_without_deal_access())
+		with self.assertRaises(frappe.PermissionError):
+			create_deal(
+				{"first_name": "No", "email": "noperm-deal@example.com", "organization_name": "No Perm Org"}
+			)
+
+		frappe.set_user("Administrator")
+		self.assertFalse(frappe.db.exists("Contact Email", {"email_id": "noperm-deal@example.com"}))
+		self.assertFalse(frappe.db.exists("CRM Organization", {"organization_name": "No Perm Org"}))
+
+	def test_get_assignees_requires_read_permission(self):
+		deal = create_test_deal(organization="Assignees Read Org")
+		assign_add({"assign_to": ["crm.user1@example.com"], "doctype": "CRM Deal", "name": deal.name})
+
+		self.assertIn("crm.user1@example.com", get_assignees("CRM Deal", deal.name))
+
+		frappe.set_user(create_test_user_without_deal_access())
+		with self.assertRaises(frappe.PermissionError):
+			get_assignees("CRM Deal", deal.name)
+
+	def test_get_linked_records_requires_read_permission(self):
+		deal = create_test_deal(organization="Linked Docs Read Org")
+
+		self.assertIn(
+			deal.name,
+			[d["reference_docname"] for d in get_linked_records("CRM Organization", deal.organization)],
+		)
+
+		frappe.set_user(create_test_user_without_deal_access())
+		with self.assertRaises(frappe.PermissionError):
+			get_linked_records("CRM Organization", deal.organization)
+
+	def test_delete_records_leaves_linked_docs_when_parent_delete_is_denied(self):
+		deal = create_test_deal(organization="Bulk Delete Org")
+		task = frappe.get_doc(
+			doctype="CRM Task", title="Linked task", reference_doctype="CRM Deal", reference_docname=deal.name
+		).insert()
+
+		frappe.set_user(make_user("bulk.delete@example.com", ["Sales User"]).name)
+		with self.assertRaises(frappe.PermissionError):
+			delete_records("CRM Deal", [deal.name], delete_linked=True)
+
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("CRM Task", task.name, "reference_docname"), deal.name)
+
+	def test_get_linked_records_omits_unreadable_links(self):
+		deal = create_test_deal(organization="Linked Docs Filter Org")
+
+		frappe.set_user(create_test_user_with_role("org-reader@example.com", "CRM Organization"))
+		linked = get_linked_records("CRM Organization", deal.organization)
+
+		self.assertNotIn(deal.name, [d["reference_docname"] for d in linked])
+
+	def test_create_deal_api_reuses_existing_organization_without_create_permission(self):
+		org = create_test_deal(organization="Reused Org").organization
+		organization_name = frappe.db.get_value("CRM Organization", org, "organization_name")
+
+		frappe.set_user(create_test_user_with_role("deal-creator@example.com", "CRM Deal", create=1))
+		deal_name = create_deal({"organization_name": organization_name})
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal_name, "organization"), org)
+
+		with self.assertRaises(frappe.PermissionError):
+			create_deal({"organization_name": "Brand New Org"})
+
+	def test_remove_assignees_requires_read_permission(self):
+		deal = create_test_deal(organization="Remove Assignment Org")
+		assign_add({"assign_to": ["crm.user1@example.com"], "doctype": "CRM Deal", "name": deal.name})
+
+		frappe.set_user(create_test_user_without_deal_access())
+		with self.assertRaises(frappe.PermissionError):
+			remove_assignees("CRM Deal", deal.name, ["crm.user1@example.com"])
+
+		frappe.set_user("Administrator")
+		self.assertIn("crm.user1@example.com", get_assignees("CRM Deal", deal.name))
+
+		remove_assignees("CRM Deal", deal.name, ["crm.user1@example.com"])
+		self.assertNotIn("crm.user1@example.com", get_assignees("CRM Deal", deal.name))
+
+
+def create_test_user_with_role(email, doctype, create=0):
+	"""Create (or reuse) a user whose only custom role reads `doctype`, optionally with create"""
+	role = f"Test {doctype} Access"
+	if not frappe.db.exists("Role", role):
+		frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(
+			ignore_permissions=True
+		)
+
+	add_permission(doctype, role, 0)
+	update_permission_property(doctype, role, 0, "create", create)
+	update_permission_property(doctype, role, 0, "write", create)
+
+	if not frappe.db.exists("User", email):
+		user = frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Test", "send_welcome_email": 0}
+		).insert(ignore_permissions=True)
+		user.add_roles(role)
+	return email
+
+
+def create_test_user_without_deal_access():
+	"""Create (or reuse) a user with no role granting access to CRM Deal"""
+	email = "deal-noperm@example.com"
+	if not frappe.db.exists("User", email):
+		user = frappe.new_doc("User")
+		user.email = email
+		user.first_name = "No"
+		user.last_name = "Perm"
+		user.send_welcome_email = 0
+		user.insert(ignore_permissions=True)
+	return email
+
+
+def create_assignment_rule(doctype, user):
+	"""Replace the rules of a doctype with one that assigns every record to the user"""
+	frappe.db.delete("Assignment Rule", {"document_type": doctype})
+	return frappe.get_doc(
+		{
+			"doctype": "Assignment Rule",
+			"name": f"Owner Sync {doctype}",
+			"document_type": doctype,
+			"assign_condition": "True",
+			"rule": "Round Robin",
+			"users": [{"user": user}],
+			"assignment_days": [
+				{"day": day}
+				for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+			],
+		}
+	).insert(ignore_permissions=True)
+
+
+def create_deal_todo(deal, **kwargs):
+	"""Create an open ToDo on a deal the way assign_to does, past the permission check"""
+	todo = frappe.get_doc(
+		{
+			"doctype": "ToDo",
+			"description": "Assigned",
+			"reference_type": "CRM Deal",
+			"reference_name": deal.name,
+		}
+		| kwargs
+	).insert(ignore_permissions=True)
+	return todo.name
 
 
 def create_test_deal(**kwargs):

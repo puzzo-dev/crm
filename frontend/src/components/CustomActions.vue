@@ -1,25 +1,46 @@
 <template>
-  <template v-if="normalActions.length && !isMobileView">
-    <Button
-      v-for="action in normalActions"
-      :key="action.label"
-      :label="action.label"
-      @click="action.onClick(close)"
+  <!-- on a computer the buttons that do not fit move into ⋯, last first. The
+       row takes its parent's free space (zero width, grows), so neither its
+       width nor its parent's follows the buttons in it. It keeps room for ⋯
+       whenever ⋯ may show, so ⋯ never lies over the controls after it -->
+  <div
+    ref="row"
+    :class="
+      isMobileView
+        ? 'contents'
+        : [
+            'flex w-0 flex-1 items-center gap-[inherit] [&>*]:shrink-0 [&>:first-child]:ml-auto',
+            mayShowMenu ? 'min-w-7' : 'min-w-0',
+          ]
+    "
+  >
+    <template v-if="!isMobileView">
+      <Button
+        v-for="action in normalActions.slice(0, visible)"
+        :key="action.label"
+        :label="action.label"
+        :disabled="Boolean(action.disabled)"
+        @click="action.onClick(close)"
+      >
+        <template v-if="action.icon" #prefix>
+          <Icon :icon="action.icon" class="h-4 w-4" />
+        </template>
+      </Button>
+    </template>
+    <DropdownSheet
+      v-if="groupedActions.length"
+      :options="groupedActions"
+      :title="__('Actions')"
     >
-      <template v-if="action.icon" #prefix>
-        <FeatherIcon :name="action.icon" class="h-4 w-4" />
-      </template>
-    </Button>
-  </template>
-  <Dropdown v-if="groupedActions.length" :options="groupedActions">
-    <Button icon="lucide-more-horizontal" />
-  </Dropdown>
+      <Button icon="lucide-more-horizontal" label="" />
+    </DropdownSheet>
+  </div>
   <template v-if="groupedWithLabelActions.length && !isMobileView">
     <div v-for="g in groupedWithLabelActions" :key="g.label">
       <Dropdown v-slot="{ open }" :options="g.action">
         <Button
           :label="g.label"
-          :iconRight="open ? 'chevron-up' : 'chevron-down'"
+          :iconRight="open ? 'lucide-chevron-up' : 'lucide-chevron-down'"
         />
       </Dropdown>
     </div>
@@ -27,9 +48,14 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { Dropdown } from 'frappe-ui'
+import DropdownSheet from '@/components/DropdownSheet.vue'
+import Icon from '@/components/Icon.vue'
+import { useFittedActions } from '@/composables/fittedActions'
 import { isMobileView } from '@/composables/settings'
+import { getMovedActionGroups } from '@/utils/pageExtensions'
+import { spriteIcon } from '@/utils/spriteIcon'
 
 const props = defineProps({
   actions: { type: [Object, Array, undefined], default: () => [] },
@@ -40,6 +66,21 @@ const normalActions = computed(() => {
   return props.actions.filter((action) => !action.group)
 })
 
+// only grouped actions with a button label stay out of ⋯
+const mayShowMenu = computed(() =>
+  props.actions.some((action) => !(action.group && action.buttonLabel)),
+)
+
+// buttons keep their labels; any number of them may move into ⋯
+const row = useTemplateRef('row')
+const { visible } = useFittedActions(
+  row,
+  () => normalActions.value.length,
+  () => !isMobileView.value,
+  () => 0,
+  0,
+)
+
 const groupedWithLabelActions = computed(() => {
   let _actions = []
 
@@ -48,9 +89,10 @@ const groupedWithLabelActions = computed(() => {
     .forEach((action) => {
       let groupIndex = _actions.findIndex((a) => a.label === action.buttonLabel)
 
-      action.items = action.items.map((item) => {
+      action.options = (action.options || action.items).map((item) => {
         return {
           ...item,
+          icon: spriteIcon(item.icon),
           onClick: () => item.onClick(props.close),
         }
       })
@@ -68,20 +110,11 @@ const groupedWithLabelActions = computed(() => {
 })
 
 const groupedActions = computed(() => {
-  let _actions = []
-  let _normalActions = normalActions.value
-
-  if (isMobileView.value && _normalActions.length) {
-    _actions.push({
-      group: __('Actions'),
-      hideLabel: true,
-      items: _normalActions.map((action) => ({
-        label: action.label,
-        onClick: () => action.onClick(props.close),
-        icon: action.icon,
-      })),
-    })
-  }
+  let _actions = getMovedActionGroups(
+    normalActions.value,
+    isMobileView.value ? 0 : visible.value,
+    props.close,
+  )
   if (isMobileView.value && groupedWithLabelActions.value.length) {
     groupedWithLabelActions.value.map((group) => {
       group.action.forEach((action) => _actions.push(action))
@@ -91,9 +124,10 @@ const groupedActions = computed(() => {
   props.actions
     .filter((action) => action.group && !action.buttonLabel)
     .forEach((action) => {
-      action.items = action.items.map((item) => {
+      action.options = (action.options || action.items).map((item) => {
         return {
           ...item,
+          icon: spriteIcon(item.icon),
           onClick: () => item.onClick(props.close),
         }
       })

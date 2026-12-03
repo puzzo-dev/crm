@@ -1,11 +1,13 @@
-import LucideCheck from '~icons/lucide/check'
 import TaskStatusIcon from '@/components/Icons/TaskStatusIcon.vue'
 import TaskPriorityIcon from '@/components/Icons/TaskPriorityIcon.vue'
 import { usersStore } from '@/stores/users'
 import { getMeta } from '@/stores/meta'
 import { gemoji } from 'gemoji'
 import DOMPurify from 'dompurify'
-import { toast, dayjsLocal, dayjs, getConfig, FeatherIcon } from 'frappe-ui'
+import { createToast, scriptToast } from '@/utils/scriptToast'
+import { isPageScriptSource } from '@/pageScripts/core/source'
+import { isSiteScriptRow, warnOldFormat } from '@/pageScripts/problems'
+import { toast, dayjsLocal, dayjs, getConfig } from 'frappe-ui'
 import { h } from 'vue'
 
 export function formatTime(seconds) {
@@ -319,6 +321,14 @@ export function htmlToText(html) {
   return div.textContent || div.innerText || ''
 }
 
+export function isContentEmpty(html) {
+  if (!html) return true
+  // Media/embeds are content even without text, so they post fine.
+  if (/<(img|video|iframe|table|hr)\b/i.test(html)) return false
+  // .trim() also strips U+00A0 (nbsp), so whitespace-only content reads empty.
+  return htmlToText(html).trim() === ''
+}
+
 export function startCase(str) {
   return str.charAt(0).toUpperCase() + str.slice(1)
 }
@@ -329,6 +339,19 @@ export function validateEmail(email) {
   return regExp.test(email)
 }
 
+export function validatePhone(phone) {
+  let value = String(phone).trim()
+  return /^\+?[\d\s()-]+$/.test(value) && /\d/.test(value)
+}
+
+export const isMac =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPod|iPhone|iPad/i.test(
+    navigator.userAgentData?.platform || navigator.platform || '',
+  )
+
+export const submitShortcutLabel = isMac ? '⌘⏎' : 'Ctrl+⏎'
+
 export function parseAssignees(assignees) {
   let { getUser } = usersStore()
   return assignees.map((user) => ({
@@ -338,11 +361,18 @@ export function parseAssignees(assignees) {
   }))
 }
 
-async function getFormScript(script, obj) {
-  if (!script.includes('setupForm(')) return {}
+async function getFormScript(row, obj) {
+  const { name, script } = row
+  if (isPageScriptSource(script) || !script.includes('setupForm(')) return {}
+  if (isSiteScriptRow(row))
+    warnOldFormat(name || script.slice(0, 40), 'setupForm')
   let scriptFn = new Function(script + '\nreturn setupForm')()
-  let formScript = await scriptFn(obj)
+  let formScript = await scriptFn(withScriptToast(obj))
   return formScript || {}
+}
+
+function withScriptToast(obj) {
+  return { ...obj, toast: scriptToast, createToast }
 }
 
 export async function setupCustomizations(scripts, obj) {
@@ -352,7 +382,7 @@ export async function setupCustomizations(scripts, obj) {
   let actions = []
   if (Array.isArray(scripts)) {
     for (let s of scripts) {
-      let _script = await getFormScript(s.script, obj)
+      let _script = await getFormScript(s, obj)
       actions = actions.concat(_script?.actions || [])
       statuses = statuses.concat(_script?.statuses || [])
     }
@@ -360,9 +390,15 @@ export async function setupCustomizations(scripts, obj) {
   return { statuses, actions }
 }
 
+/** Whether a List row's source is a setupList script; a class script runs through data/listScript.js. */
+export function isSetupListScript(script) {
+  return !isPageScriptSource(script) && /\bsetupList\b/.test(script)
+}
+
 async function getListScript(script, obj) {
+  if (!isSetupListScript(script)) return {}
   let scriptFn = new Function(script + '\nreturn setupList')()
-  let listScript = await scriptFn(obj)
+  let listScript = await scriptFn(withScriptToast(obj))
   return listScript || {}
 }
 
@@ -376,17 +412,22 @@ export async function setupListCustomizations(data, obj = {}) {
     for (let script of data.list_script) {
       let _script = await getListScript(script, obj)
       actions = actions.concat(_script?.actions || [])
-      bulkActions = bulkActions.concat(_script?.bulk_actions || [])
+      bulkActions = bulkActions.concat(getBulkActions(_script))
     }
   } else {
     let _script = await getListScript(data.list_script, obj)
     actions = _script?.actions || []
-    bulkActions = _script?.bulk_actions || []
+    bulkActions = getBulkActions(_script)
   }
 
   data.listActions = actions
   data.bulkActions = bulkActions
   return { actions, bulkActions }
+}
+
+// desk v2's name, or the old one
+function getBulkActions(listScript) {
+  return listScript?.bulkActions || listScript?.bulk_actions || []
 }
 
 export function copyToClipboard(text) {
@@ -471,10 +512,10 @@ export function convertSize(size) {
   return `${size?.toFixed(2)} ${units[unitIndex]}`
 }
 
-export function isImage(extention) {
-  if (!extention) return false
+export function isImage(extension) {
+  if (!extension) return false
   return ['png', 'jpg', 'jpeg', 'gif', 'svg', 'bmp', 'webp'].includes(
-    extention.toLowerCase(),
+    extension.toLowerCase(),
   )
 }
 
@@ -513,35 +554,6 @@ export function runSequentially(functions) {
   return functions.reduce((promise, fn) => {
     return promise.then(() => fn())
   }, Promise.resolve())
-}
-
-export function DropdownOption({ option, icon, selected, onClick }) {
-  return h(
-    'button',
-    {
-      class:
-        'group flex w-full text-ink-gray-8 justify-between items-center rounded-md px-2 py-2 text-sm hover:bg-surface-gray-2',
-      onClick,
-    },
-    [
-      h('div', { class: 'flex gap-2' }, [
-        icon
-          ? h(FeatherIcon, {
-              name: icon,
-              class: ['h-4 w-4 shrink-0'],
-              'aria-hidden': true,
-            })
-          : null,
-        h('span', { class: 'whitespace-nowrap' }, option),
-      ]),
-      selected
-        ? h(LucideCheck, {
-            class: ['h-4 w-4 shrink-0 text-ink-gray-7'],
-            'aria-hidden': true,
-          })
-        : null,
-    ],
-  )
 }
 
 export function deepClone(obj) {
@@ -766,30 +778,6 @@ export function orderSensitiveEqual(a, b) {
   return true
 }
 
-export function TemplateOption({ active, option, variant, icon, onClick }) {
-  return h(
-    'button',
-    {
-      class: [
-        active ? 'bg-surface-gray-2' : 'text-ink-gray-7',
-        'group flex w-full gap-2 items-center rounded-md px-2 py-2 text-base hover:bg-surface-gray-3',
-        variant == 'danger' ? 'text-ink-red-6 hover:bg-ink-red-1' : '',
-      ],
-      onClick: onClick,
-    },
-    [
-      icon
-        ? h(FeatherIcon, {
-            name: icon,
-            class: ['h-4 w-4 shrink-0'],
-            'aria-hidden': true,
-          })
-        : null,
-      h('span', { class: 'whitespace-nowrap' }, option),
-    ],
-  )
-}
-
 /**
  * @param {Ref<boolean>} isConfirmingDelete - Ref to track confirmation state
  * @param {Function} onConfirmDelete - Callback when delete is confirmed
@@ -804,34 +792,22 @@ export function ConfirmDelete({
   return [
     {
       label,
-      component: (props) =>
-        TemplateOption({
-          option: label,
-          icon: 'trash-2',
-          active: props.active,
-          variant: 'grey',
-          onClick: (event) => {
-            event.preventDefault()
-            event.stopImmediatePropagation()
-            isConfirmingDelete.value = true
-          },
-        }),
+      icon: 'lucide-trash-2',
+      // preventDefault keeps the menu open so the confirm row can replace this one
+      onClick: (event) => {
+        event.preventDefault()
+        isConfirmingDelete.value = true
+      },
       condition: () => !isConfirmingDelete.value,
     },
     {
       label: __('Confirm {0}', [label]),
-      component: (props) =>
-        TemplateOption({
-          option: __('Confirm {0}', [label]),
-          icon: 'trash-2',
-          active: props.active,
-          variant: 'danger',
-          onClick: () => {
-            onConfirmDelete()
-            // Reset state after confirming
-            isConfirmingDelete.value = false
-          },
-        }),
+      icon: 'lucide-trash-2',
+      theme: 'red',
+      onClick: () => {
+        onConfirmDelete()
+        isConfirmingDelete.value = false
+      },
       condition: () => isConfirmingDelete.value,
     },
   ]

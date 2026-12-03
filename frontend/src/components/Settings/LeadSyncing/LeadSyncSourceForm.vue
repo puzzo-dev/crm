@@ -1,8 +1,8 @@
 <template>
-  <div class="flex h-full flex-col text-ink-gray-8">
+  <div class="flex h-full flex-col text-ink-gray-8 max-sm:p-4">
     <!-- Header -->
-    <div class="flex justify-between px-2 pt-2">
-      <div class="flex gap-1 -ml-4 w-9/12">
+    <div class="flex justify-between px-2 pt-2 max-sm:p-0">
+      <div class="flex gap-1 -ml-4 w-9/12 max-sm:hidden">
         <Button
           variant="ghost"
           icon-left="lucide-chevron-left"
@@ -12,7 +12,9 @@
           @click="() => emit('updateStep', 'source-list')"
         />
       </div>
-      <div class="flex item-center space-x-4 w-3/12 justify-end">
+      <div
+        class="flex item-center space-x-4 w-3/12 justify-end max-sm:w-full max-sm:justify-between"
+      >
         <div class="flex items-center space-x-2">
           <Switch v-model="syncSource.enabled" size="sm" />
           <span class="text-sm text-ink-gray-7">{{ __('Enabled') }}</span>
@@ -26,42 +28,49 @@
           @click="docResource?.document?.syncLeads.submit()"
         />
 
-        <Button
-          :label="isLocal ? __('Create') : __('Update')"
-          icon-left="lucide-plus"
-          variant="solid"
-          :loading="
-            sources.setValue.loading ||
-            sources.insert.loading ||
-            docResource?.loading
-          "
-          @click="createOrUpdateSource"
-        />
+        <Teleport defer to="#settings-phone-actions" :disabled="!isPhone">
+          <Button
+            :label="isLocal ? __('Create') : __('Update')"
+            icon-left="lucide-plus"
+            variant="solid"
+            :loading="
+              sources.setValue.loading ||
+              sources.insert.loading ||
+              docResource?.loading
+            "
+            @click="createOrUpdateSource"
+          />
+        </Teleport>
       </div>
     </div>
 
-    <Tabs v-model="tabIndex" as="div" :tabs="tabs" class="mt-2">
+    <Tabs
+      v-model="activeTab"
+      as="div"
+      :tabs="tabs"
+      class="mt-2 flex-1 overflow-hidden [&>[data-slot=tab-panel]]:flex [&>[data-slot=tab-panel]]:min-h-0 [&>[data-slot=tab-panel]]:flex-col [&>[data-slot=tab-panel]]:overflow-auto"
+    >
       <template #tab-panel="{ tab }">
         <div
           v-if="tab.label == 'Details'"
           class="overflow-hidden flex h-full flex-col gap-6 mt-4"
         >
           <!-- Form -->
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FormControl
               v-model="syncSource.type"
-              type="autocomplete"
+              type="combobox"
               required="true"
               :options="supportedSourceTypes"
               :label="__('Source Type')"
               :placeholder="__('Select Source Type')"
             >
-              <template v-if="syncSource.type" #prefix>
-                <component :is="syncSource.type.icon" class="mr-2 size-4" />
+              <template v-if="selectedSourceType" #prefix>
+                <component :is="selectedSourceType.icon" class="mr-2 size-4" />
               </template>
 
-              <template #item-prefix="{ option }">
-                <component :is="option.icon" class="size-4" />
+              <template #item-prefix="{ item }">
+                <component :is="item.icon" class="size-4" />
               </template>
             </FormControl>
 
@@ -74,11 +83,11 @@
               :placeholder="__('Enter Source Name')"
             />
 
-            <FormControl
+            <Select
               v-if="fieldsMap.background_sync_frequency"
               v-model="syncSource.background_sync_frequency"
-              type="select"
-              required="true"
+              class="w-full"
+              required
               :options="fieldsMap.background_sync_frequency.options"
               :label="__('Background Sync Frequency')"
             />
@@ -178,6 +187,9 @@ import {
 
 import { getMeta } from '@/stores/meta'
 import Link from '@/components/Controls/Link.vue'
+import Select from '@/components/Controls/Select.vue'
+import { useSettingsSubpage } from '@/components/Settings/settingsPhone'
+import { isPhone } from '@/composables/phone'
 import Grid from '@/components/Controls/Grid.vue'
 import LucideCircleQuestionMark from '~icons/lucide/circle-question-mark'
 import FailureLogs from './FailureLogs.vue'
@@ -191,25 +203,33 @@ const props = defineProps({
 
 const emit = defineEmits(['updateStep'])
 
+useSettingsSubpage({
+  title: () =>
+    isLocal.value ? __('New Lead Sync Source') : syncSource.value.name,
+  back: () => emit('updateStep', 'source-list'),
+})
+
 const tabs = computed(() => {
   const tabList = [
     {
+      value: 'details',
       label: __('Details'),
-      icon: DetailsIcon,
+      iconLeft: DetailsIcon,
     },
   ]
 
   if (!isLocal.value) {
     tabList.push({
+      value: 'failure_logs',
       label: __('Failure Logs'),
-      icon: RefreshIcon,
+      iconLeft: RefreshIcon,
     })
   }
 
   return tabList
 })
 
-const tabIndex = ref(0)
+const activeTab = ref('details')
 
 const docResource = ref(null)
 const mappingFormDocResource = ref(null)
@@ -253,6 +273,10 @@ const syncSource = ref({
 
 const isLocal = ref(true)
 
+const selectedSourceType = computed(() =>
+  supportedSourceTypes.find((type) => type.value === syncSource.value.type),
+)
+
 function updateSource(data) {
   sources.setValue.submit(
     {
@@ -268,7 +292,7 @@ function updateSource(data) {
         mappingFormDocResource.value.document.save.submit()
       },
       onError(e) {
-        toast.error(e.messages[0] || __('Error updating Lead Sync Source'))
+        toast.error(e.messages[0] || __('Error updating lead sync source'))
       },
     },
   )
@@ -278,16 +302,16 @@ function createSource() {
   sources.insert.submit(
     {
       ...syncSource.value,
-      type: syncSource.value.type.value,
+      type: syncSource.value.type,
     },
     {
       onSuccess: (newDoc) => {
-        toast.success(__('Lead Sync Source created successfully'))
+        toast.success(__('Lead sync source created successfully'))
         isLocal.value = false
         docResource.value = getSourceDocResource(newDoc.name)
       },
       onError(error) {
-        toast.error(error.messages[0] || __('Error creating Lead Sync Source'))
+        toast.error(error.messages[0] || __('Error creating lead sync source'))
       },
     },
   )
@@ -299,7 +323,7 @@ function createOrUpdateSource() {
   } else {
     updateSource({
       ...syncSource.value,
-      type: syncSource.value.type.value,
+      type: syncSource.value.type,
     })
   }
 }
@@ -325,9 +349,7 @@ watch(
     if (newDoc) {
       Object.assign(syncSource.value, {
         ...newDoc,
-        type:
-          supportedSourceTypes.find((type) => type.value === newDoc.type) ||
-          newDoc.type,
+        type: newDoc.type,
       })
 
       mappingFormDocResource.value = useDocument(

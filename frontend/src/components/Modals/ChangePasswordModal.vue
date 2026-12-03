@@ -1,5 +1,5 @@
 <template>
-  <Dialog v-model:open="show" :title="__('Change Password')">
+  <SheetDialog v-model:open="show" :title="__('Change Password')">
     <template #default>
       <div class="flex flex-col gap-4">
         <div>
@@ -38,15 +38,17 @@
       </div>
     </template>
     <template #actions>
-      <div class="flex justify-between items-center">
+      <div
+        class="flex justify-between items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+      >
         <div>
           <p
             v-if="confirmPasswordMessage"
             class="text-sm text-ink-gray-5"
             :class="
               confirmPasswordMessage === __('Passwords match')
-                ? 'text-ink-green-6'
-                : 'text-ink-red-6'
+                ? 'text-ink-green-5'
+                : 'text-ink-red-5'
             "
           >
             {{ confirmPasswordMessage }}
@@ -54,6 +56,7 @@
         </div>
 
         <Button
+          class="w-full sm:w-auto"
           variant="solid"
           :label="__('Update')"
           :disabled="
@@ -68,17 +71,15 @@
         />
       </div>
     </template>
-  </Dialog>
+  </SheetDialog>
 </template>
 <script setup>
 import LockKeyhole from '~icons/lucide/lock-keyhole'
-import { Dialog, toast, createResource, Password } from 'frappe-ui'
-import { useOnboarding } from 'frappe-ui/frappe'
+import SheetDialog from '@/components/SheetDialog.vue'
+import { toast, createResource, Password } from 'frappe-ui'
 import { ref, watch } from 'vue'
 
 const show = defineModel({ type: Boolean })
-
-const { updateOnboardingStep } = useOnboarding('frappecrm')
 
 const currentPassword = ref('')
 const newPassword = ref('')
@@ -94,7 +95,6 @@ const updatePassword = createResource({
     }
   },
   onSuccess: () => {
-    updateOnboardingStep('setup_your_password')
     toast.success(__('Password updated successfully'))
     show.value = false
     currentPassword.value = ''

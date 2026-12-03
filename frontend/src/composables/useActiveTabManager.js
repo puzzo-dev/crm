@@ -1,88 +1,61 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useDebounceFn, useStorage } from '@vueuse/core'
+import { parseActivityHash } from '@/utils/activityHash'
+import { isLayerHash } from '@/utils/layerHash'
 
-export function useActiveTabManager(tabs, storageKey) {
-  const activeTab = useStorage(storageKey, 'activity')
+/**
+ * The open tab of a record page, kept in the URL hash ("#attachments") so a
+ * reload stays on it. With no tab in the hash, `lastTab` (a writable ref the
+ * page owns, such as a localStorage ref) picks it, else the first shown tab.
+ * A pick replaces the hash, so Back leaves the record instead of the tab.
+ */
+export function useActiveTabManager(tabs, lastTab) {
   const route = useRoute()
   const router = useRouter()
-
-  const changeTabTo = (tabName) => {
-    let index = findTabIndex(tabName)
-    if (index == -1) return
-    tabIndex.value = index
-  }
-
-  const preserveLastVisitedTab = useDebounceFn((tabName) => {
-    activeTab.value = tabName.toLowerCase()
-  }, 300)
-
-  function setActiveTabInUrl(tabName) {
-    let hash = '#' + tabName.toLowerCase()
-    if (route.hash === hash) return
-    router.push({ ...route, hash })
-  }
-
-  function getActiveTabFromUrl() {
-    return route.hash.replace('#', '')
-  }
-
-  function findTabIndex(tabName) {
-    return tabs.value?.findIndex(
-      (tabOptions) => tabOptions.name.toLowerCase() === tabName,
-    )
-  }
-
-  function getTabIndex(tabName) {
-    let index = findTabIndex(tabName)
-    return index !== -1 ? index : 0 // Default to the first tab if not found
-  }
-
-  function getActiveTab() {
-    let _activeTab = getActiveTabFromUrl()
-    if (_activeTab) {
-      let index = findTabIndex(_activeTab)
-      if (index !== -1) {
-        preserveLastVisitedTab(_activeTab)
-        return index
-      }
-      return 0
-    }
-
-    let lastVisitedTab = activeTab.value
-    if (lastVisitedTab) {
-      return getTabIndex(lastVisitedTab)
-    }
-
-    return 0 // Default to the first tab if nothing is found
-  }
-
-  const tabIndex = ref(getActiveTab())
-
-  watch(tabIndex, (tabIndexValue) => {
-    let currentTab = tabs.value?.[tabIndexValue].name
-    setActiveTabInUrl(currentTab)
-    preserveLastVisitedTab(currentTab)
-  })
-
+  const hashTab = computed(() => parseActivityHash(route.hash).tab)
+  // a pick shows at once: the router writes the hash a few ticks later
+  const pickedTab = ref(null)
   watch(
     () => route.hash,
-    (tabValue) => {
-      if (!tabValue) return
-
-      let tabName = tabValue.replace('#', '')
-      let index = findTabIndex(tabName)
-      if (index === -1) index = 0
-
-      let currentTab = tabs.value?.[index].name
-      preserveLastVisitedTab(currentTab)
-      tabIndex.value = index
-    },
+    () => (pickedTab.value = null),
   )
 
-  watch(tabs, () => {
-    tabIndex.value = getActiveTab()
+  const activeTab = computed({
+    get() {
+      if (hasTab(pickedTab.value)) return pickedTab.value
+      // a hash that names no shown tab (a timeline row) opens the first tab
+      if (hashTab.value) return shownOrFirst(hashTab.value)
+      return hasTab(lastTab.value) ? lastTab.value : firstTab()
+    },
+    set(tab) {
+      // a tab bar may send back the open tab on mount; that is not a pick
+      if (!hasTab(tab) || tab === activeTab.value) return
+      lastTab.value = tab
+      // Settings or Search holds the hash while open; the tab shows from lastTab
+      if (isLayerHash(route.hash)) return
+      pickedTab.value = tab
+      router.replace({ ...route, hash: '#' + tab })
+    },
   })
 
-  return { tabIndex, changeTabTo }
+  // so the tab stays when a layer takes the hash, and a later visit opens it
+  watch(
+    () => hasTab(hashTab.value) && hashTab.value,
+    (tab) => tab && (lastTab.value = tab),
+    { immediate: true },
+  )
+
+  function hasTab(tab) {
+    return Boolean(tab) && Boolean(tabs.value?.some((t) => t.value === tab))
+  }
+
+  function shownOrFirst(tab) {
+    return hasTab(tab) ? tab : firstTab()
+  }
+
+  function firstTab() {
+    return tabs.value?.[0]?.value
+  }
+
+  return { activeTab, changeTabTo: (tab) => (activeTab.value = tab) }
 }

@@ -15,7 +15,8 @@ export function getMeta(doctype) {
       cached_timestamp: null,
     },
     cache: ['Meta', doctype],
-    onSuccess: (res) => {
+    // runs for the IndexedDB copy too, so a cached page draws before the refresh
+    onData: (res) => {
       let dtMetas = res.docs
       for (let dtMeta of dtMetas) {
         doctypesMeta[dtMeta.name] = dtMeta
@@ -103,7 +104,7 @@ export function getMeta(doctype) {
           if (f.fieldtype === 'Select' && typeof f.options === 'string') {
             f.options = f.options.split('\n').map((option) => {
               return {
-                label: option,
+                label: __(option),
                 value: option,
               }
             })

@@ -1,3 +1,4 @@
+import { getBuiltInPage } from '@/utils/doctypeRoutes'
 import { defineStore } from 'pinia'
 import { createResource } from 'frappe-ui'
 import { reactive, ref } from 'vue'
@@ -11,7 +12,10 @@ export const viewsStore = defineStore('crm-views', (doctype) => {
   let pinnedViews = ref([])
   let publicViews = ref([])
   let standardViews = ref({})
-  const defaultView = ref(null)
+  // Keyed by route_name (e.g. 'Leads', 'Deals') so each doctype keeps its own default
+  const defaultViews = reactive({})
+  // A generic doctype's views have no route_name, so its default is keyed by dt
+  const doctypeDefaultViews = reactive({})
 
   // Views
   const views = createResource({
@@ -23,7 +27,11 @@ export const viewsStore = defineStore('crm-views', (doctype) => {
     transform(views) {
       pinnedViews.value = []
       publicViews.value = []
-      defaultView.value = null
+      // Reset per-doctype defaults before repopulating
+      Object.keys(defaultViews).forEach((k) => delete defaultViews[k])
+      Object.keys(doctypeDefaultViews).forEach(
+        (k) => delete doctypeDefaultViews[k],
+      )
       for (let view of views) {
         viewsByName[view.name] = view
         view.type = view.type || 'list'
@@ -36,16 +44,40 @@ export const viewsStore = defineStore('crm-views', (doctype) => {
         if (view.is_standard && view.dt) {
           standardViews.value[view.dt + ' ' + view.type] = view
         }
-        if (view.is_default) {
-          defaultView.value = view
+        if (view.is_default && view.route_name) {
+          defaultViews[view.route_name] = view
+        } else if (view.is_default && view.dt) {
+          doctypeDefaultViews[view.dt] = view
         }
       }
       return views
     },
   })
 
-  function getDefaultView() {
-    return defaultView.value
+  const homeRoutePriority = [
+    'Leads',
+    'Deals',
+    'Contacts',
+    'Organizations',
+    'Notes',
+    'Tasks',
+    'Call Logs',
+  ]
+
+  function getDefaultView(routeName = null) {
+    if (routeName) return defaultViews[routeName] || null
+    const candidates = [
+      ...homeRoutePriority,
+      ...Object.keys(defaultViews).sort(),
+    ]
+    const route = candidates.find((r) => defaultViews[r])
+    return route ? defaultViews[route] : null
+  }
+
+  // a built-in page moved onto the generic pages keeps its views' route_name
+  function getDoctypeDefaultView(doctype) {
+    const routeName = getBuiltInPage(doctype)?.list
+    return doctypeDefaultViews[doctype] || defaultViews[routeName] || null
   }
 
   function getView(view, type, doctype = null) {
@@ -72,9 +104,10 @@ export const viewsStore = defineStore('crm-views', (doctype) => {
 
   return {
     views,
-    defaultView,
+    defaultViews,
     standardViews,
     getDefaultView,
+    getDoctypeDefaultView,
     getPinnedViews,
     getPublicViews,
     reload,

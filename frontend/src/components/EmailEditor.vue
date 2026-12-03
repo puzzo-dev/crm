@@ -1,29 +1,43 @@
 <template>
-  <TextEditor
+  <Editor
     ref="textEditor"
-    :editor-class="[
-      'prose-sm max-w-none',
-      editable && 'min-h-[7rem]',
-      '[&_p.reply-to-content]:hidden',
-    ]"
-    :content="content"
-    :starterkit-options="{
-      heading: { levels: [2, 3, 4, 5, 6] },
-      paragraph: false,
-    }"
+    v-model="content"
+    :extensions="extensions"
     :placeholder="placeholder"
     :editable="editable"
-    :extensions="[CustomParagraph]"
-    @change="editable ? (content = $event) : null"
+    :upload-function="(file) => uploadFile(file, doctype, modelValue.name)"
   >
-    <template #top>
-      <div class="flex flex-col gap-3">
+    <div class="relative w-full">
+      <!-- compact, every field row is one 32px line, 4px apart -->
+      <div class="flex flex-col" :class="compact ? 'gap-1 pb-2' : 'gap-3'">
         <div
-          v-if="from.length"
-          class="sm:mx-10 mx-4 flex items-center gap-2 border-t pt-2.5 h-10"
+          v-if="compact ? from.length > 1 : from.length"
+          class="mx-4 flex items-center gap-2"
+          :class="compact ? 'min-h-8' : 'h-10 border-t pt-2.5'"
         >
-          <span class="text-xs text-ink-gray-4">{{ __('FROM') }}:</span>
+          <span :class="labelClass">{{
+            compact ? __('From') : `${__('FROM')}:`
+          }}</span>
+          <!-- a compact writer picks the account from a menu of names and addresses -->
+          <Dropdown v-if="compact" :options="fromMenu" align="start">
+            <Button
+              variant="ghost"
+              iconRight="lucide-chevron-down"
+              class="min-w-0"
+              :aria-label="__('From: {0}', [fromEmail])"
+            >
+              <span class="flex min-w-0 gap-1">
+                <span class="truncate text-ink-gray-8">{{
+                  fromAccount?.account
+                }}</span>
+                <span class="truncate text-ink-gray-5"
+                  >&lt;{{ fromEmail }}&gt;</span
+                >
+              </span>
+            </Button>
+          </Dropdown>
           <FormControl
+            v-else
             v-model="fromEmail"
             type="select"
             variant="ghost"
@@ -33,13 +47,21 @@
           />
         </div>
         <div
-          class="sm:mx-10 mx-4 flex items-center gap-2"
-          :class="from.length ? '' : 'border-t pt-2.5'"
+          class="mx-4 flex gap-2"
+          :class="
+            compact
+              ? 'min-h-8 items-start'
+              : ['items-center', !from.length && 'border-t pt-2.5']
+          "
         >
-          <span class="text-xs text-ink-gray-4 mr-2">{{ __('TO') }}:</span>
+          <span :class="[labelClass, !compact && 'mr-2']">{{
+            compact ? __('To') : `${__('TO')}:`
+          }}</span>
           <EmailMultiSelect
             v-model="toEmails"
             class="flex-1"
+            :class="{ 'py-0.5': compact }"
+            :inputClass="compact ? '!bg-transparent' : ''"
             variant="ghost"
             :validate="validateEmail"
             :fetchContacts="true"
@@ -47,9 +69,9 @@
               (value) => __('{0} is an invalid email address', [value])
             "
           />
-          <div class="flex gap-1.5">
+          <div class="flex gap-1.5" :class="{ 'py-0.5': compact }">
             <Button
-              :label="__('CC')"
+              :label="compact ? __('Cc') : __('CC')"
               variant="ghost"
               :class="[
                 cc
@@ -59,7 +81,7 @@
               @click="toggleCC()"
             />
             <Button
-              :label="__('BCC')"
+              :label="compact ? __('Bcc') : __('BCC')"
               variant="ghost"
               :class="[
                 bcc
@@ -70,12 +92,20 @@
             />
           </div>
         </div>
-        <div v-if="cc" class="sm:mx-10 mx-4 flex items-center gap-2">
-          <span class="text-xs text-ink-gray-4">{{ __('CC') }}:</span>
+        <div
+          v-if="cc"
+          class="mx-4 flex gap-2"
+          :class="compact ? 'min-h-8 items-start' : 'items-center'"
+        >
+          <span :class="labelClass">{{
+            compact ? __('Cc') : `${__('CC')}:`
+          }}</span>
           <EmailMultiSelect
             ref="ccInput"
             v-model="ccEmails"
             class="flex-1"
+            :class="{ 'py-0.5': compact }"
+            :inputClass="compact ? '!bg-transparent' : ''"
             variant="ghost"
             :fetchContacts="true"
             :validate="validateEmail"
@@ -84,12 +114,20 @@
             "
           />
         </div>
-        <div v-if="bcc" class="sm:mx-10 mx-4 flex items-center gap-2">
-          <span class="text-xs text-ink-gray-4">{{ __('BCC') }}:</span>
+        <div
+          v-if="bcc"
+          class="mx-4 flex gap-2"
+          :class="compact ? 'min-h-8 items-start' : 'items-center'"
+        >
+          <span :class="labelClass">{{
+            compact ? __('Bcc') : `${__('BCC')}:`
+          }}</span>
           <EmailMultiSelect
             ref="bccInput"
             v-model="bccEmails"
             class="flex-1"
+            :class="{ 'py-0.5': compact }"
+            :inputClass="compact ? '!bg-transparent' : ''"
             variant="ghost"
             :fetchContacts="true"
             :validate="validateEmail"
@@ -98,27 +136,49 @@
             "
           />
         </div>
-        <div class="sm:mx-10 mx-4 flex items-center gap-2 pb-2.5">
-          <span class="text-xs text-ink-gray-4">{{ __('SUBJECT') }}:</span>
+        <div
+          class="mx-4 flex items-center gap-2"
+          :class="compact ? 'min-h-8' : 'pb-2.5'"
+        >
+          <span :class="labelClass">{{
+            compact ? __('Subject') : `${__('SUBJECT')}:`
+          }}</span>
           <input
             v-model="subject"
             class="flex-1 border-none text-ink-gray-9 text-base bg-surface-base hover:bg-surface-base focus:border-none focus:!shadow-none focus-visible:!ring-0"
+            :class="{ '!h-8 !bg-transparent !py-0 !pl-1.5 !pr-2': compact }"
           />
         </div>
       </div>
-    </template>
-    <template #editor="{ editor: _editor }">
       <EditorContent
+        data-resizable-editor
         :class="[
-          editable &&
-            'sm:mx-10 mx-4 max-h-[35vh] overflow-y-auto border-t py-3',
+          'prose-sm max-w-none [&_p.reply-to-content]:hidden',
+          editable && 'mx-4 overflow-y-auto border-t py-3',
+          editable && compact && 'border-outline-gray-2',
+          editable && !height && 'max-h-[35vh]',
         ]"
-        :editor="_editor"
+        :style="editable && height ? { height: `${height}px` } : null"
       />
-    </template>
-    <template #bottom>
+      <EditorTableMenu />
       <div v-if="editable" class="flex flex-col gap-2">
-        <div class="flex flex-wrap gap-2 sm:px-10 px-4">
+        <div
+          v-if="unsubscribedEmails.length"
+          role="status"
+          class="mx-4 flex items-center gap-2 rounded-6 bg-surface-gray-2 px-3 py-2 text-sm text-ink-gray-7"
+        >
+          <span
+            class="lucide-info size-4 shrink-0 text-ink-amber-5"
+            aria-hidden="true"
+          />
+          {{
+            __(
+              "{0} unsubscribed from emails for this record, so they won't receive this email.",
+              [unsubscribedEmails.join(', ')],
+            )
+          }}
+        </div>
+        <div class="flex flex-wrap gap-2 px-4">
           <AttachmentItem
             v-for="a in attachments"
             :key="a.file_url"
@@ -134,28 +194,20 @@
           </AttachmentItem>
         </div>
         <div
-          class="flex justify-between gap-2 overflow-hidden border-t sm:px-10 px-4 py-2.5"
+          class="flex justify-between gap-2 overflow-hidden max-sm:flex-col"
+          :class="compact ? 'px-2.5 pb-3' : 'border-t px-4 py-2.5'"
         >
           <div class="flex gap-1 items-center overflow-x-auto">
-            <TextEditorBubbleMenu :buttons="textEditorMenuButtons" />
-            <IconPicker
-              v-slot="{ togglePopover }"
-              v-model="emoji"
-              @update:modelValue="() => appendEmoji()"
-            >
-              <Button
-                :tooltip="__('Insert Emoji')"
-                :icon="SmileIcon"
-                variant="ghost"
-                @click="togglePopover()"
-              />
-            </IconPicker>
+            <Button
+              :tooltip="__('Insert Email Template')"
+              variant="ghost"
+              :icon="EmailTemplateIcon"
+              @click="showEmailTemplateSelectorModal = true"
+            />
             <FileUploader
-              :upload-args="{
-                doctype: doctype,
-                docname: modelValue.name,
-                private: true,
-              }"
+              :doctype="doctype"
+              :docname="modelValue.name"
+              private
               @success="(f) => attachments.push(f)"
             >
               <template #default="{ openFileSelector }">
@@ -167,25 +219,48 @@
                 />
               </template>
             </FileUploader>
-            <Button
-              :tooltip="__('Insert Email Template')"
-              variant="ghost"
-              :icon="EmailTemplateIcon"
-              @click="showEmailTemplateSelectorModal = true"
+            <TextToolsToggle v-if="compact" v-model="showTextTools" />
+            <EditorFixedMenu
+              v-if="!compact || showTextTools"
+              :items="fullToolbar"
             />
+            <IconPicker
+              v-model="emoji"
+              @update:modelValue="() => appendEmoji()"
+            >
+              <Button
+                :tooltip="__('Insert Emoji')"
+                :icon="SmileIcon"
+                variant="ghost"
+              />
+            </IconPicker>
           </div>
           <div class="mt-2 flex items-center justify-end space-x-2 sm:mt-0">
+            <slot name="actions" />
             <Button v-bind="discardButtonProps || {}" :label="__('Discard')" />
-            <Button
-              variant="solid"
-              v-bind="submitButtonProps || {}"
-              :label="__('Send')"
-            />
+            <div class="flex">
+              <Button
+                variant="solid"
+                v-bind="submitButtonProps || {}"
+                :class="{ 'rounded-r-none': scheduleSend }"
+                :disabled="submitButtonProps?.disabled || sendBlocked"
+                :label="
+                  isPhone
+                    ? __('Send')
+                    : `${__('Send')} (${submitShortcutLabel})`
+                "
+              />
+              <ScheduleSendButton
+                v-if="scheduleSend"
+                :disabled="submitButtonProps?.disabled || sendBlocked"
+                @schedule="scheduleSend"
+              />
+            </div>
           </div>
         </div>
       </div>
-    </template>
-  </TextEditor>
+    </div>
+  </Editor>
   <EmailTemplateSelectorModal
     v-model="showEmailTemplateSelectorModal"
     :doctype="doctype"
@@ -195,24 +270,31 @@
 
 <script setup>
 import IconPicker from '@/components/IconPicker.vue'
+import ScheduleSendButton from '@/components/ScheduleSendButton.vue'
 import SmileIcon from '@/components/Icons/SmileIcon.vue'
 import EmailTemplateIcon from '@/components/Icons/EmailTemplateIcon.vue'
 import AttachmentIcon from '@/components/Icons/AttachmentIcon.vue'
 import AttachmentItem from '@/components/AttachmentItem.vue'
+import TextToolsToggle from '@/components/TextToolsToggle.vue'
 import EmailMultiSelect from '@/components/Controls/EmailMultiSelect.vue'
 import EmailTemplateSelectorModal from '@/components/Modals/EmailTemplateSelectorModal.vue'
 import {
-  TextEditorBubbleMenu,
-  TextEditor,
-  FileUploader,
-  call,
-  FormControl,
-} from 'frappe-ui'
-import { useTelemetry } from 'frappe-ui/frappe'
+  buildEditorExtensions,
+  fullToolbar,
+  uploadFile,
+} from '@/components/editor/config'
+import { Dropdown, FileUploader, call, FormControl } from 'frappe-ui'
+import {
+  Editor,
+  EditorContent,
+  EditorFixedMenu,
+  EditorTableMenu,
+} from 'frappe-ui/editor'
+import { useTelemetry } from '@framework/ui/telemetry'
 import { useDocument } from '@/data/document'
-import { validateEmail } from '@/utils'
+import { validateEmail, submitShortcutLabel } from '@/utils'
+import { isPhone } from '@/composables/phone'
 import Paragraph from '@tiptap/extension-paragraph'
-import { EditorContent } from '@tiptap/vue-3'
 import { ref, computed, nextTick, inject, watch } from 'vue'
 
 const props = defineProps({
@@ -223,6 +305,11 @@ const props = defineProps({
   editorProps: { type: Object, default: () => ({}) },
   submitButtonProps: { type: Object, default: () => ({}) },
   discardButtonProps: { type: Object, default: () => ({}) },
+  // (sendAfter, label, confirmed) => void; shows the schedule-send menu next to Send
+  scheduleSend: { type: Function, default: null },
+  height: { type: Number, default: 0 },
+  /** A writer in a card: no rules, sentence-case labels, and the formatting buttons behind Text tools. */
+  compact: { type: Boolean, default: false },
 })
 
 const CustomParagraph = Paragraph.extend({
@@ -258,41 +345,115 @@ const textEditor = ref(null)
 const cc = ref(false)
 const bcc = ref(false)
 const emoji = ref('')
+const showTextTools = ref(false)
+// a compact writer's labels share one lane, as desk v2's do
+const labelClass = computed(() =>
+  props.compact
+    ? 'w-16 shrink-0 text-base leading-8 text-ink-gray-5'
+    : 'text-xs text-ink-gray-4',
+)
 
 const subject = ref(props.subject)
 const fromEmail = ref('')
 const toEmails = ref(modelValue.value.email ? [modelValue.value.email] : [])
 const ccEmails = ref([])
 const bccEmails = ref([])
+// Communication this email replies to; Frappe threads the email on its message_id
+const inReplyTo = ref('')
 const ccInput = ref(null)
 const bccInput = ref(null)
 
+const extensions = buildEditorExtensions({
+  starterKit: { paragraph: false },
+  extra: [CustomParagraph],
+})
+
 const from = computed(() => {
   if (!user.doc || !user.doc.user_emails?.length) return []
-  let emails = user.doc.user_emails.map((e) => {
-    return {
-      label: e.email_account + ' <' + e.email_id + '>',
-      value: e.email_id,
-    }
-  })
+  // accounts without outgoing can't send; the backend would fall back to the default account
+  let emails = user.doc.user_emails
+    .filter((e) => e.enable_outgoing)
+    .map((e) => {
+      return {
+        label: e.email_account + ' <' + e.email_id + '>',
+        value: e.email_id,
+        account: e.email_account,
+      }
+    })
 
   if (emails.length == 1 && emails[0].email_id === sessionUser) return []
 
   return emails
 })
 
+const fromAccount = computed(() =>
+  from.value.find((option) => option.value === fromEmail.value),
+)
+const fromMenu = computed(() =>
+  from.value.map((option) => ({
+    label: option.account,
+    description: option.value,
+    selected: option.value === fromEmail.value,
+    onClick: () => (fromEmail.value = option.value),
+  })),
+)
+
+const replyAddresses = ref([])
+
 watch(
-  from,
-  (fromOptions) => {
-    if (!fromOptions.find((f) => f.value === fromEmail.value)) {
+  [from, replyAddresses],
+  ([fromOptions, addresses]) => {
+    let match = addresses.find((a) => fromOptions.some((f) => f.value === a))
+    if (match) {
+      fromEmail.value = match
+      replyAddresses.value = []
+    } else if (!fromOptions.find((f) => f.value === fromEmail.value)) {
       fromEmail.value = fromOptions.length ? fromOptions[0].value : ''
     }
   },
   { immediate: true },
 )
 
-const editor = computed(() => {
-  return textEditor.value.editor
+const editor = computed(() => textEditor.value?.editor)
+
+const unsubscribedEmails = ref([])
+const checkingRecipients = ref(false)
+const sendBlocked = computed(
+  () => checkingRecipients.value || !!unsubscribedEmails.value.length,
+)
+
+const allRecipients = computed(() => [
+  ...new Set([...toEmails.value, ...ccEmails.value, ...bccEmails.value]),
+])
+
+watch(
+  [allRecipients, () => modelValue.value.name],
+  async ([emails, name], _, onCleanup) => {
+    let stale = false
+    onCleanup(() => (stale = true))
+    if (!emails.length || !name) {
+      unsubscribedEmails.value = []
+      checkingRecipients.value = false
+      return
+    }
+    checkingRecipients.value = true
+    // Fail open: frappe drops unsubscribed recipients on its own, so a failed
+    // check should not stop every email from being sent.
+    const unsubscribed = await call('crm.api.get_unsubscribed_emails', {
+      emails,
+      doctype: props.doctype,
+      name,
+    }).catch(() => [])
+    if (stale) return
+    unsubscribedEmails.value = unsubscribed
+    checkingRecipients.value = false
+  },
+  { immediate: true },
+)
+
+watch(unsubscribedEmails, (emails) => {
+  if (emails.some((e) => ccEmails.value.includes(e))) cc.value = true
+  if (emails.some((e) => bccEmails.value.includes(e))) bcc.value = true
 })
 
 function removeAttachment(attachment) {
@@ -302,21 +463,23 @@ function removeAttachment(attachment) {
 const showEmailTemplateSelectorModal = ref(false)
 
 async function applyEmailTemplate(template) {
+  let doc = modelValue.value
+
   let data = await call(
     'frappe.email.doctype.email_template.email_template.get_email_template',
     {
       template_name: template.name,
-      doc: modelValue.value,
+      // fields are the template context, so nesting doc lets {{ doc.field }} work too
+      doc: { ...doc, doc },
     },
   )
 
-  if (template.subject) {
+  if (data.subject) {
     subject.value = data.subject
   }
 
-  if (template.response) {
+  if (data.message) {
     content.value = data.message
-    editor.value.commands.setContent(data.message)
   }
   showEmailTemplateSelectorModal.value = false
   capture('email_template_applied', { doctype: props.doctype })
@@ -327,6 +490,12 @@ function appendEmoji() {
   editor.value.commands.focus()
   emoji.value = ''
   capture('emoji_inserted_in_email', { emoji: emoji.value })
+}
+
+// Callable from outside (e.g. the command palette); setting the exposed ref
+// from a parent doesn't write through to .value, so open via a method.
+function openTemplateSelector() {
+  showEmailTemplateSelectorModal.value = true
 }
 
 function toggleCC() {
@@ -341,50 +510,17 @@ function toggleBCC() {
 
 defineExpose({
   editor,
+  showEmailTemplateSelectorModal,
+  openTemplateSelector,
   subject,
   cc,
   bcc,
   fromEmail,
+  replyAddresses,
   toEmails,
   ccEmails,
   bccEmails,
+  inReplyTo,
+  sendBlocked,
 })
-
-const textEditorMenuButtons = [
-  'Paragraph',
-  ['Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6'],
-  'Separator',
-  'Bold',
-  'Italic',
-  'Separator',
-  'Bullet List',
-  'Numbered List',
-  'Separator',
-  'Align Left',
-  'Align Center',
-  'Align Right',
-  'FontColor',
-  'Separator',
-  'Image',
-  'Video',
-  'Link',
-  'Blockquote',
-  'Code',
-  'Horizontal Rule',
-  [
-    'InsertTable',
-    'AddColumnBefore',
-    'AddColumnAfter',
-    'DeleteColumn',
-    'AddRowBefore',
-    'AddRowAfter',
-    'DeleteRow',
-    'MergeCells',
-    'SplitCell',
-    'ToggleHeaderColumn',
-    'ToggleHeaderRow',
-    'ToggleHeaderCell',
-    'DeleteTable',
-  ],
-]
 </script>
